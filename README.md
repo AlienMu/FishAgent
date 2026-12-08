@@ -259,3 +259,5 @@ FishAgent 采用 **GNU Affero General Public License v3.0（AGPL-3.0-only）** �
 ## 版本与分支
 
 首个版本标签为 `v0.1.0`，采用带说明的 Git tag。`main` 为默认交付分支，所有变更必须通过 PR 合入，禁止直接推送、强制推送和删除，管理员同样受保护。仅为该分支上的已合并提交创建正式版本 tag。
+
+[友情链接](https://linux.do/)
