@@ -4,12 +4,16 @@ import type { MessageService } from './messages.js';
 import type { AutoReplySendInput, AutoReplySender } from './auto-reply.js';
 import { digestJson } from './security.js';
 import { assertXianyuSystemUserPoolReady, isXianyuSystemUser, XIANYU_SYSTEM_USER_IGNORED } from './xianyu-system-users.js';
-import { CONVERSATION_BUYER_ROLE_IGNORED, CONVERSATION_ROLE_UNVERIFIED, evaluateSellerAutoReplyRoleGate } from './conversation-trade-role.js';
+import {
+  CONVERSATION_BUYER_ROLE_IGNORED,
+  CONVERSATION_ROLE_UNVERIFIED,
+  evaluateSellerAutoReplyRoleGate,
+  isStoredTradeRoleFresh,
+} from './conversation-trade-role.js';
 
 const NON_RETRYABLE_POLICY_CODES = new Set<string>([
   XIANYU_SYSTEM_USER_IGNORED,
   CONVERSATION_BUYER_ROLE_IGNORED,
-  CONVERSATION_ROLE_UNVERIFIED,
   'AUTO_REPLY_DISABLED',
 ]);
 
@@ -29,6 +33,7 @@ export interface AutoReplyOutboxSenderOptions {
   leaseMs?: number;
   retryDelayMs?: number;
   assertAutoReplyEnabled?: (adminId: string, accountId: string) => Promise<void>;
+  resolveConversationTradeRole?: (adminId: string, conversation: ConversationRecord) => Promise<ConversationRecord>;
 }
 
 export interface AutoReplyOutboxRecoveryResult {
@@ -47,6 +52,7 @@ export class ReliableExternalAutoReplySender implements AutoReplySender {
   private readonly leaseMs: number;
   private readonly retryDelayMs: number;
   private readonly assertAutoReplyEnabled?: (adminId: string, accountId: string) => Promise<void>;
+  private readonly resolveConversationTradeRole?: (adminId: string, conversation: ConversationRecord) => Promise<ConversationRecord>;
 
   constructor(
     private readonly store: Store,
@@ -58,6 +64,7 @@ export class ReliableExternalAutoReplySender implements AutoReplySender {
     this.leaseMs = Math.max(5_000, Math.min(options.leaseMs ?? 30_000, 300_000));
     this.retryDelayMs = Math.max(100, Math.min(options.retryDelayMs ?? 1_000, 60_000));
     this.assertAutoReplyEnabled = options.assertAutoReplyEnabled;
+    this.resolveConversationTradeRole = options.resolveConversationTradeRole;
   }
 
   async send(input: AutoReplyOutboxSendInput): Promise<{ outcome: 'simulated' | 'known_success' | 'known_failure' | 'unknown'; externalMessageRef?: string; outboxJobId?: string }> {
@@ -106,7 +113,7 @@ export class ReliableExternalAutoReplySender implements AutoReplySender {
         const payload = inputForPayload(current.payload);
         try { await this.assertRecipientAllowed(payload); } catch (error) {
           const code = errorCode(error);
-          if (code === 'SYSTEM_USERS_CONFIG_UNAVAILABLE') continue;
+          if (code === 'SYSTEM_USERS_CONFIG_UNAVAILABLE' || code === CONVERSATION_ROLE_UNVERIFIED) continue;
           if (!NON_RETRYABLE_POLICY_CODES.has(code)) throw error;
           await this.suppressRun({ ...input, reason: code });
           continue;
@@ -148,10 +155,17 @@ export class ReliableExternalAutoReplySender implements AutoReplySender {
   }
 
   private async assertRecipientAllowed(input: AutoReplyOutboxSendInput): Promise<void> {
-    const current = await this.store.getConversation(input.adminId, input.conversation.id);
+    let current = await this.store.getConversation(input.adminId, input.conversation.id);
     if (!current || current.accountId !== input.accountId) throw new Error('CONVERSATION_NOT_FOUND');
     assertXianyuSystemUserPoolReady();
     if ([input.recipientRef, input.conversation.buyerRef, current.buyerRef].some(isXianyuSystemUser)) throw new Error(XIANYU_SYSTEM_USER_IGNORED);
+    if (!isStoredTradeRoleFresh(current, current.itemRef) && this.resolveConversationTradeRole) {
+      try {
+        current = await this.resolveConversationTradeRole(input.adminId, current);
+      } catch {
+        // Fail closed to CONVERSATION_ROLE_UNVERIFIED below if resolution is temporarily unavailable.
+      }
+    }
     const roleGate = evaluateSellerAutoReplyRoleGate(current);
     if (!roleGate.allowed) throw new Error(roleGate.code ?? CONVERSATION_ROLE_UNVERIFIED);
     if (this.assertAutoReplyEnabled) await this.assertAutoReplyEnabled(input.adminId, input.accountId);

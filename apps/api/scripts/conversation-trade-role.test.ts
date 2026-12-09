@@ -7,8 +7,9 @@ import {
   CONVERSATION_ROLE_UNVERIFIED,
   ConversationTradeRoleResolver,
   evaluateSellerAutoReplyRoleGate,
+  resolveAndPersistConversationTradeRole,
 } from '../src/conversation-trade-role.js';
-import { ReliableExternalAutoReplySender } from '../src/auto-reply-outbox.js';
+import { AUTO_REPLY_SEND_OUTBOX_SCOPE, ReliableExternalAutoReplySender } from '../src/auto-reply-outbox.js';
 import { XianyuImService } from '../src/xianyu-im-service.js';
 import type { XianyuMtopClient } from '../src/xianyu-mtop.js';
 
@@ -326,7 +327,7 @@ test('AutoReplyService, OutboxSender, and beforeSend fence all fail closed on bu
       mode: 'live',
       traceId: 'trace-unknown-1',
     }), /CONVERSATION_ROLE_UNVERIFIED/);
-    assert.equal((await runtime.store.getAutoReplyOutbox('auto_reply_send', 'outbox-unknown-1'))?.status, 'dead_lettered');
+    assert.equal((await runtime.store.getAutoReplyOutbox('auto_reply_send', 'outbox-unknown-1'))?.status, 'retryable');
 
     // Seller conversation blocked if auto-reply was disabled before outbox executes
     const sellerConv = await runtime.store.upsertExternalConversation({
@@ -363,6 +364,272 @@ test('AutoReplyService, OutboxSender, and beforeSend fence all fail closed on bu
     });
     assert.equal(staleGate.allowed, false);
     assert.equal(staleGate.code, CONVERSATION_ROLE_UNVERIFIED);
+
+    // Gate check requires item binding whenever an effective itemRef is present (matches isStoredTradeRoleFresh)
+    const itemlessSoldOrder = {
+      tradeRole: 'seller' as const,
+      tradeRoleSource: 'sold_order' as const,
+      tradeRoleItemRef: undefined,
+      itemRef: undefined,
+    };
+    assert.equal(evaluateSellerAutoReplyRoleGate(itemlessSoldOrder).allowed, true);
+    const soldOrderWithNewItem = evaluateSellerAutoReplyRoleGate(itemlessSoldOrder, '1000000000555');
+    assert.equal(soldOrderWithNewItem.allowed, false);
+    assert.equal(soldOrderWithNewItem.code, CONVERSATION_ROLE_UNVERIFIED);
+
+    const sellerMissingBoundItem = evaluateSellerAutoReplyRoleGate({
+      tradeRole: 'seller',
+      tradeRoleSource: 'item_detail',
+      tradeRoleItemRef: undefined,
+      itemRef: '1000000000555',
+    });
+    assert.equal(sellerMissingBoundItem.allowed, false);
+    assert.equal(sellerMissingBoundItem.code, CONVERSATION_ROLE_UNVERIFIED);
+
+    const staleBuyerRole = evaluateSellerAutoReplyRoleGate({
+      tradeRole: 'buyer',
+      tradeRoleSource: 'item_detail',
+      tradeRoleItemRef: '1000000000099',
+      itemRef: '1000000000888',
+    });
+    assert.equal(staleBuyerRole.allowed, false);
+    assert.equal(staleBuyerRole.code, CONVERSATION_ROLE_UNVERIFIED);
+  } finally {
+    await runtime.close();
+  }
+});
+
+test('outbox recovery preserves pending jobs awaiting role backfill and resolves unknown roles on demand', async () => {
+  const runtime = createTestRuntime();
+  try {
+    const admin = await runtime.store.createAdmin({ email: 'outbox-backfill@example.com', passwordHash: 'hash', displayName: 'Backfill' });
+    const account = await runtime.store.createAccount({ adminId: admin.id, platform: 'xianyu', sellerRef: '1000010001' });
+
+    // 1. Pre-upgrade pending outbox job on an unknown conversation stays pending until backfilled to seller
+    const preUpgradeConv = await runtime.store.upsertExternalConversation({
+      adminId: admin.id,
+      accountId: account.id,
+      externalConversationRef: 'conv-pre-upgrade-seller',
+      buyerRef: '4000040004',
+      itemRef: '1000000000777',
+    });
+    assert.equal(preUpgradeConv.tradeRole, 'unknown');
+    const inbound = (await runtime.messages.createMessage({
+      adminId: admin.id,
+      conversationId: preUpgradeConv.id,
+      direction: 'inbound',
+      senderRole: 'buyer',
+      bodyType: 'text',
+      bodyText: '什么时候发货',
+      source: 'system',
+      requestId: 'req-pre-1',
+      traceId: 'trc-pre-1',
+    })).message;
+    const preRun = await runtime.store.createAutoReplyRun({
+      adminId: admin.id,
+      accountId: account.id,
+      conversationId: preUpgradeConv.id,
+      inboundMessageId: inbound.messageId,
+      intent: 'logistics',
+      decision: 'replied',
+      status: 'generated',
+      inputDigest: 'digest-pre-1',
+    });
+    await runtime.store.enqueueAutoReplyOutbox({
+      scope: AUTO_REPLY_SEND_OUTBOX_SCOPE,
+      aggregateType: 'auto_reply_run',
+      aggregateId: preRun.id,
+      operation: 'send_text',
+      idempotencyKey: 'pre-upgrade-send-1',
+      traceId: 'trc-pre-1',
+      payload: {
+        adminId: admin.id,
+        accountId: account.id,
+        conversationId: preUpgradeConv.id,
+        recipientRef: preUpgradeConv.buyerRef,
+        text: '今天下午发货',
+        requestId: 'pre-upgrade-send-1',
+        traceId: 'trc-pre-1',
+        runId: preRun.id,
+        inboundMessageId: inbound.messageId,
+        conversation: {
+          id: preUpgradeConv.id,
+          accountId: preUpgradeConv.accountId,
+          buyerRef: preUpgradeConv.buyerRef,
+          externalConversationRef: preUpgradeConv.externalConversationRef,
+        },
+      },
+    });
+
+    const sentPayloads: string[] = [];
+    const deferredSender = new ReliableExternalAutoReplySender(runtime.store, runtime.messages, async (input) => {
+      sentPayloads.push(input.requestId);
+      return { externalMessageRef: `ext:${input.requestId}` };
+    });
+
+    // Before backfill: recoverRun must NOT send and must NOT dead-letter
+    const beforeBackfill = await deferredSender.recoverRun({ adminId: admin.id, runId: preRun.id });
+    assert.deepEqual(beforeBackfill.outboundMessageIds, []);
+    assert.deepEqual(sentPayloads, []);
+    assert.equal((await runtime.store.getAutoReplyOutbox(AUTO_REPLY_SEND_OUTBOX_SCOPE, 'pre-upgrade-send-1'))?.status, 'pending');
+
+    // Replay on AutoReplyService while still unknown must also preserve pending outbox job
+    const replayWhileUnknown = await runtime.autoReply.processInbound({
+      adminId: admin.id,
+      conversationId: preUpgradeConv.id,
+      inboundMessageId: inbound.messageId,
+      requestId: 'pre-upgrade-send-1',
+      traceId: 'trc-pre-1',
+    });
+    assert.equal(replayWhileUnknown.outboundMessage, undefined);
+    assert.equal((await runtime.store.getAutoReplyOutbox(AUTO_REPLY_SEND_OUTBOX_SCOPE, 'pre-upgrade-send-1'))?.status, 'pending');
+
+    // After backfill marks conversation as seller: recoverRun sends and persists the pending reply
+    await runtime.store.updateConversationTradeRole({
+      adminId: admin.id,
+      conversationId: preUpgradeConv.id,
+      tradeRole: 'seller',
+      tradeRoleSource: 'item_detail',
+      tradeRoleItemRef: '1000000000777',
+      itemSellerRef: '1000010001',
+      tradeRoleVerifiedAt: new Date().toISOString(),
+    });
+    const afterBackfill = await deferredSender.recoverRun({ adminId: admin.id, runId: preRun.id });
+    assert.equal(afterBackfill.outboundMessageIds.length, 1);
+    assert.deepEqual(sentPayloads, ['pre-upgrade-send-1']);
+    assert.equal((await runtime.store.getAutoReplyOutbox(AUTO_REPLY_SEND_OUTBOX_SCOPE, 'pre-upgrade-send-1'))?.status, 'succeeded');
+
+    // 2. Outbox sender wired with tradeRoleResolver resolves unknown conversations on demand
+    const onDemandResolver = new ConversationTradeRoleResolver(runtime.store, {
+      lookupItemSeller: async (_a, _b, itemRef) => {
+        if (itemRef === '1000000000881') return { sellerId: '1000010001' };
+        if (itemRef === '1000000000882') return { sellerId: '5000050005' };
+        return {};
+      },
+    });
+    const resolvingSender = new ReliableExternalAutoReplySender(runtime.store, runtime.messages, async (input) => {
+      sentPayloads.push(input.requestId);
+      return { externalMessageRef: `ext:${input.requestId}` };
+    }, {
+      resolveConversationTradeRole: (reqAdminId, conversation) => resolveAndPersistConversationTradeRole(runtime.store, onDemandResolver, reqAdminId, conversation),
+    });
+
+    const sellerUnknownConv = await runtime.store.upsertExternalConversation({
+      adminId: admin.id,
+      accountId: account.id,
+      externalConversationRef: 'conv-ondemand-seller',
+      buyerRef: '4000040005',
+      itemRef: '1000000000881',
+    });
+    const sellerInbound = (await runtime.messages.createMessage({
+      adminId: admin.id,
+      conversationId: sellerUnknownConv.id,
+      direction: 'inbound',
+      senderRole: 'buyer',
+      bodyType: 'text',
+      bodyText: '还在吗',
+      source: 'system',
+      requestId: 'req-od-s1',
+      traceId: 'trc-od-s1',
+    })).message;
+    const sellerRun = await runtime.store.createAutoReplyRun({
+      adminId: admin.id,
+      accountId: account.id,
+      conversationId: sellerUnknownConv.id,
+      inboundMessageId: sellerInbound.messageId,
+      intent: 'availability',
+      decision: 'replied',
+      status: 'generated',
+      inputDigest: 'digest-od-s1',
+    });
+    await runtime.store.enqueueAutoReplyOutbox({
+      scope: AUTO_REPLY_SEND_OUTBOX_SCOPE,
+      aggregateType: 'auto_reply_run',
+      aggregateId: sellerRun.id,
+      operation: 'send_text',
+      idempotencyKey: 'ondemand-seller-send',
+      traceId: 'trc-od-s1',
+      payload: {
+        adminId: admin.id,
+        accountId: account.id,
+        conversationId: sellerUnknownConv.id,
+        recipientRef: sellerUnknownConv.buyerRef,
+        text: '在的，可以直接拍',
+        requestId: 'ondemand-seller-send',
+        traceId: 'trc-od-s1',
+        runId: sellerRun.id,
+        inboundMessageId: sellerInbound.messageId,
+        conversation: {
+          id: sellerUnknownConv.id,
+          accountId: sellerUnknownConv.accountId,
+          buyerRef: sellerUnknownConv.buyerRef,
+          externalConversationRef: sellerUnknownConv.externalConversationRef,
+        },
+      },
+    });
+    const resolvedSellerRecovery = await resolvingSender.recoverRun({ adminId: admin.id, runId: sellerRun.id });
+    assert.equal(resolvedSellerRecovery.outboundMessageIds.length, 1);
+    assert.equal((await runtime.store.getConversation(admin.id, sellerUnknownConv.id))?.tradeRole, 'seller');
+    assert.equal((await runtime.store.getAutoReplyOutbox(AUTO_REPLY_SEND_OUTBOX_SCOPE, 'ondemand-seller-send'))?.status, 'succeeded');
+
+    const buyerUnknownConv = await runtime.store.upsertExternalConversation({
+      adminId: admin.id,
+      accountId: account.id,
+      externalConversationRef: 'conv-ondemand-buyer',
+      buyerRef: '5000050005',
+      itemRef: '1000000000882',
+    });
+    const buyerInbound = (await runtime.messages.createMessage({
+      adminId: admin.id,
+      conversationId: buyerUnknownConv.id,
+      direction: 'inbound',
+      senderRole: 'buyer',
+      bodyType: 'text',
+      bodyText: '已发货请查收',
+      source: 'system',
+      requestId: 'req-od-b1',
+      traceId: 'trc-od-b1',
+    })).message;
+    const buyerRun = await runtime.store.createAutoReplyRun({
+      adminId: admin.id,
+      accountId: account.id,
+      conversationId: buyerUnknownConv.id,
+      inboundMessageId: buyerInbound.messageId,
+      intent: 'logistics',
+      decision: 'replied',
+      status: 'generated',
+      inputDigest: 'digest-od-b1',
+    });
+    await runtime.store.enqueueAutoReplyOutbox({
+      scope: AUTO_REPLY_SEND_OUTBOX_SCOPE,
+      aggregateType: 'auto_reply_run',
+      aggregateId: buyerRun.id,
+      operation: 'send_text',
+      idempotencyKey: 'ondemand-buyer-send',
+      traceId: 'trc-od-b1',
+      payload: {
+        adminId: admin.id,
+        accountId: account.id,
+        conversationId: buyerUnknownConv.id,
+        recipientRef: buyerUnknownConv.buyerRef,
+        text: '不该发出给卖家',
+        requestId: 'ondemand-buyer-send',
+        traceId: 'trc-od-b1',
+        runId: buyerRun.id,
+        inboundMessageId: buyerInbound.messageId,
+        conversation: {
+          id: buyerUnknownConv.id,
+          accountId: buyerUnknownConv.accountId,
+          buyerRef: buyerUnknownConv.buyerRef,
+          externalConversationRef: buyerUnknownConv.externalConversationRef,
+        },
+      },
+    });
+    const resolvedBuyerRecovery = await resolvingSender.recoverRun({ adminId: admin.id, runId: buyerRun.id });
+    assert.deepEqual(resolvedBuyerRecovery.outboundMessageIds, []);
+    assert.equal((await runtime.store.getConversation(admin.id, buyerUnknownConv.id))?.tradeRole, 'buyer');
+    assert.equal((await runtime.store.getAutoReplyOutbox(AUTO_REPLY_SEND_OUTBOX_SCOPE, 'ondemand-buyer-send'))?.status, 'dead_lettered');
+    assert.deepEqual(sentPayloads, ['pre-upgrade-send-1', 'ondemand-seller-send']);
   } finally {
     await runtime.close();
   }

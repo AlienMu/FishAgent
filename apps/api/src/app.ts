@@ -39,7 +39,7 @@ import { ApiKeyCredentialService } from './credential-store.js';
 import { DashboardService, type DashboardRange } from './dashboard.js';
 import { AutoReplyService, type AutoReplyAcknowledgementEvaluator } from './auto-reply.js';
 import { ReliableExternalAutoReplySender } from './auto-reply-outbox.js';
-import { ConversationTradeRoleResolver } from './conversation-trade-role.js';
+import { ConversationTradeRoleResolver, resolveAndPersistConversationTradeRole } from './conversation-trade-role.js';
 import { AutoReplyAgentSettingsService, resolveAutoReplyAgentDefaults, secondsToMilliseconds } from './auto-reply-agent-settings.js';
 import { ToolCallingAutoReplyAgent } from './auto-reply-agent.js';
 import { OpenAISettingsService } from './openai-settings.js';
@@ -380,6 +380,7 @@ export function createApp(config: AppConfig = loadConfig(), options: CreateAppOp
         const settings = await autoReplyAgentSettings.get(adminId, accountId);
         if (!settings.enabled) throw new Error('AUTO_REPLY_DISABLED');
       },
+      resolveConversationTradeRole: (adminId, conversation) => resolveAndPersistConversationTradeRole(store, tradeRoleResolver, adminId, conversation),
     }),
     tradeRoleResolver,
     repairRuntime: autoReplyRepair,

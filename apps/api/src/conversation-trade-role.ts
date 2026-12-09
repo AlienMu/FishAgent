@@ -98,32 +98,70 @@ export function isStoredTradeRoleFresh(
 
 /**
  * Fail-closed gate for seller auto-reply: ONLY a conversation explicitly
- * verified as `tradeRole === 'seller'` (and consistent with its current itemRef)
+ * verified as `tradeRole === 'seller'` (and fresh for its current itemRef)
  * may ever trigger or send a seller auto-reply.
  */
 export function evaluateSellerAutoReplyRoleGate(
   conversation: Pick<ConversationRecord, 'tradeRole' | 'tradeRoleSource' | 'tradeRoleItemRef' | 'itemRef'> | undefined,
   effectiveItemRef?: string,
 ): ConversationTradeRoleGateResult {
-  if (!conversation) {
-    return { allowed: false, tradeRole: 'unknown', code: CONVERSATION_ROLE_UNVERIFIED, riskFlag: 'conversation_role_unverified' };
-  }
-  const normalizedEffective = normalizeTradeIdentity(effectiveItemRef ?? conversation.itemRef);
-  const normalizedBound = normalizeTradeIdentity(conversation.tradeRoleItemRef);
-  if (normalizedEffective && normalizedBound && normalizedEffective !== normalizedBound) {
+  if (!conversation || !isStoredTradeRoleFresh(conversation, effectiveItemRef)) {
     return { allowed: false, tradeRole: 'unknown', code: CONVERSATION_ROLE_UNVERIFIED, riskFlag: 'conversation_role_unverified' };
   }
   if (conversation.tradeRole === 'seller') {
-    if (conversation.tradeRoleSource === 'local_seed') return { allowed: true, tradeRole: 'seller' };
-    if (!normalizedEffective || !normalizedBound || normalizedEffective === normalizedBound) {
-      return { allowed: true, tradeRole: 'seller' };
-    }
-    return { allowed: false, tradeRole: 'unknown', code: CONVERSATION_ROLE_UNVERIFIED, riskFlag: 'conversation_role_unverified' };
+    return { allowed: true, tradeRole: 'seller' };
   }
   if (conversation.tradeRole === 'buyer') {
     return { allowed: false, tradeRole: 'buyer', code: CONVERSATION_BUYER_ROLE_IGNORED, riskFlag: 'buyer_conversation_role' };
   }
   return { allowed: false, tradeRole: 'unknown', code: CONVERSATION_ROLE_UNVERIFIED, riskFlag: 'conversation_role_unverified' };
+}
+
+export async function resolveAndPersistConversationTradeRole(
+  store: Store,
+  resolver: ConversationTradeRoleResolver,
+  adminId: string,
+  conversation: ConversationRecord,
+  options: { itemRef?: string; explicitItemSellerRef?: string; extraSelfUserIds?: readonly string[]; allowRemoteLookup?: boolean; forceRefresh?: boolean } = {},
+): Promise<ConversationRecord> {
+  const effectiveItemRef = options.itemRef ?? conversation.itemRef;
+  if (!options.forceRefresh && isStoredTradeRoleFresh(conversation, effectiveItemRef)) return conversation;
+  const resolved = await resolver.resolve({
+    adminId,
+    accountId: conversation.accountId,
+    conversation,
+    peerRef: conversation.buyerRef,
+    itemRef: effectiveItemRef,
+    explicitItemSellerRef: options.explicitItemSellerRef,
+    extraSelfUserIds: options.extraSelfUserIds,
+    allowRemoteLookup: options.allowRemoteLookup,
+    forceRefresh: options.forceRefresh,
+  });
+  if (
+    resolved.tradeRole !== conversation.tradeRole
+    || resolved.tradeRoleSource !== conversation.tradeRoleSource
+    || resolved.tradeRoleItemRef !== conversation.tradeRoleItemRef
+    || resolved.itemSellerRef !== conversation.itemSellerRef
+  ) {
+    const updated = await store.updateConversationTradeRole({
+      adminId,
+      conversationId: conversation.id,
+      tradeRole: resolved.tradeRole,
+      tradeRoleSource: resolved.tradeRoleSource,
+      tradeRoleItemRef: resolved.tradeRoleItemRef,
+      itemSellerRef: resolved.itemSellerRef,
+      tradeRoleVerifiedAt: resolved.tradeRoleVerifiedAt,
+    });
+    if (updated) return updated;
+  }
+  return {
+    ...conversation,
+    tradeRole: resolved.tradeRole,
+    tradeRoleSource: resolved.tradeRoleSource,
+    tradeRoleItemRef: resolved.tradeRoleItemRef,
+    itemSellerRef: resolved.itemSellerRef,
+    tradeRoleVerifiedAt: resolved.tradeRoleVerifiedAt,
+  };
 }
 
 export class ConversationTradeRoleResolver {
