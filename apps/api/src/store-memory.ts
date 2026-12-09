@@ -5,7 +5,7 @@ import { purgeMemoryRepairAccount } from './auto-reply-repair-repository.js';
 import { purgeMemoryAccount } from './account-purge-memory.js';
 import type { AccountDeletionCleanup } from './account-purge-postgres.js';
 import { inviteAccessStatus } from './invite-access.js';
-import type { AccountListQuery, AccountListResult, AccountRecord, AccountScopeRecord, AdminRecord, AuditEventRecord, AutoReplyActivitySummary, AutoReplyAgentConfig, AutoReplyAgentConfigPatch, AutoReplyAgentConfigRecord, AutoReplyOutboxRecord, AutoReplyRepairPolicyBundle, AutoReplyRunDetailRecord, AutoReplyRunEventRecord, AutoReplyRunListItem, AutoReplyRunListQuery, AutoReplyRunListResult, AutoReplyRunRecord, AutoReplyRunUpdate, AutoReplyDecision, AutoReplyRunStage, AutoReplyRunStatus, AutoReplyConversationContext, AutoReplyConversationListQuery, AutoReplyConversationListResult, AutoReplyMessageContext, AutoReplyMessageListQuery, AutoReplyMessageListResult, AutoReplyOrderContext, AutoReplyOrderListQuery, AutoReplyOrderListResult, AutoReplyProductContext, AutoReplyProductListQuery, AutoReplyProductListResult, AutoReplyProductLookup, ConversationEventRecord, ConversationListQuery, ConversationListResult, ConversationRecord, CouponAssetRecord, CouponBatchListQuery, CouponBatchListResult, CouponBatchMetadata, CouponBatchRecord, CouponBatchStatus, CouponBindingRecord, CouponItemRecord, CouponReservationItemRecord, CouponReservationPurpose, CouponReservationRecord, CredentialRecord, CredentialRefRecord, CredentialRefStatus, DeliveryRecord, DeliveryRecordStatus, DeliveryStatus, IdempotencyRecord, InboundInboxRecord, InboundQuarantineRecord, LoginSessionRecord, MessageListQuery, MessageListResult, MessageRecord, ModelProviderRoutingRecord, ModelProviderRoutingMode, OrderListQuery, OrderListResult, OrderRecord, OrderSource, OrderUpsertResult, ProductAutomationBatchResult, ProductAutomationConfig, ProductAutomationConfigRecord, ProductKnowledgeBaseMessageRecord, ProductListQuery, ProductListResult, ProductPatch, ProductRecord, ProductStatus, SessionRecord, Store, XianyuItemDetailPersistenceInput, XianyuOrderItem, XianyuProductItem, ProductUpsertResult, AutomationExecutionLedgerRecord } from './domain.js';
+import type { AccountListQuery, AccountListResult, AccountRecord, AccountScopeRecord, AdminRecord, AuditEventRecord, AutoReplyActivitySummary, AutoReplyAgentConfig, AutoReplyAgentConfigPatch, AutoReplyAgentConfigRecord, AutoReplyOutboxRecord, AutoReplyRepairPolicyBundle, AutoReplyRunDetailRecord, AutoReplyRunEventRecord, AutoReplyRunListItem, AutoReplyRunListQuery, AutoReplyRunListResult, AutoReplyRunRecord, AutoReplyRunUpdate, AutoReplyDecision, AutoReplyRunStage, AutoReplyRunStatus, AutoReplyConversationContext, AutoReplyConversationListQuery, AutoReplyConversationListResult, AutoReplyMessageContext, AutoReplyMessageListQuery, AutoReplyMessageListResult, AutoReplyOrderContext, AutoReplyOrderListQuery, AutoReplyOrderListResult, AutoReplyProductContext, AutoReplyProductListQuery, AutoReplyProductListResult, AutoReplyProductLookup, ConversationEventRecord, ConversationListQuery, ConversationListResult, ConversationRecord, ConversationTradeRole, ConversationTradeRoleSource, CouponAssetRecord, CouponBatchListQuery, CouponBatchListResult, CouponBatchMetadata, CouponBatchRecord, CouponBatchStatus, CouponBindingRecord, CouponItemRecord, CouponReservationItemRecord, CouponReservationPurpose, CouponReservationRecord, CredentialRecord, CredentialRefRecord, CredentialRefStatus, DeliveryRecord, DeliveryRecordStatus, DeliveryStatus, IdempotencyRecord, InboundInboxRecord, InboundQuarantineRecord, LoginSessionRecord, MessageListQuery, MessageListResult, MessageRecord, ModelProviderRoutingRecord, ModelProviderRoutingMode, OrderListQuery, OrderListResult, OrderRecord, OrderSource, OrderUpsertResult, ProductAutomationBatchResult, ProductAutomationConfig, ProductAutomationConfigRecord, ProductKnowledgeBaseMessageRecord, ProductListQuery, ProductListResult, ProductPatch, ProductRecord, ProductStatus, SessionRecord, Store, XianyuItemDetailPersistenceInput, XianyuOrderItem, XianyuProductItem, ProductUpsertResult, AutomationExecutionLedgerRecord } from './domain.js';
 import { autoReplyStageForStatus } from './domain.js';
 import type { AccountVerificationRisk, CredentialRefreshUpdate, VerificationRecoveryRequest } from './domain.js';
 import { projectAutoReplyRun } from './auto-reply-activity-projection.js';
@@ -1230,17 +1230,31 @@ export class MemoryStore implements Store {
     return conversation ? { ...conversation } : undefined;
   }
 
-  async upsertExternalConversation(input: { adminId: string; accountId: string; externalConversationRef: string; buyerRef: string; buyerDisplayName?: string; buyerAvatarUrl?: string; itemRef?: string; itemTitle?: string; itemImageUrl?: string; unreadCount?: number; lastMessagePreview?: string; lastMessageAt?: string }): Promise<ConversationRecord> {
+  async upsertExternalConversation(input: { adminId: string; accountId: string; externalConversationRef: string; buyerRef: string; buyerDisplayName?: string; buyerAvatarUrl?: string; itemRef?: string; itemTitle?: string; itemImageUrl?: string; tradeRole?: ConversationTradeRole; tradeRoleSource?: ConversationTradeRoleSource; tradeRoleItemRef?: string; itemSellerRef?: string; tradeRoleVerifiedAt?: string; unreadCount?: number; lastMessagePreview?: string; lastMessageAt?: string }): Promise<ConversationRecord> {
     if (!(await this.hasAccountScope(input.adminId, input.accountId))) throw new Error('ACCOUNT_SCOPE_FORBIDDEN');
     const existing = await this.findConversationByExternalRef(input.adminId, input.accountId, input.externalConversationRef);
     if (existing) {
       const current = this.conversations.get(existing.id)!;
+      const itemChanged = Boolean(input.itemRef && current.itemRef && input.itemRef !== current.itemRef);
       current.buyerRef = input.buyerRef || current.buyerRef;
       current.buyerDisplayName = input.buyerDisplayName ?? current.buyerDisplayName;
       current.buyerAvatarUrl = input.buyerAvatarUrl ?? current.buyerAvatarUrl;
       current.itemRef = input.itemRef ?? current.itemRef;
-      current.itemTitle = input.itemTitle ?? current.itemTitle;
-      current.itemImageUrl = input.itemImageUrl ?? current.itemImageUrl;
+      current.itemTitle = itemChanged ? (input.itemTitle ?? undefined) : (input.itemTitle ?? current.itemTitle);
+      current.itemImageUrl = itemChanged ? (input.itemImageUrl ?? undefined) : (input.itemImageUrl ?? current.itemImageUrl);
+      if (input.tradeRole !== undefined) {
+        current.tradeRole = input.tradeRole;
+        current.tradeRoleSource = input.tradeRoleSource;
+        current.tradeRoleItemRef = input.tradeRoleItemRef;
+        current.itemSellerRef = input.itemSellerRef;
+        current.tradeRoleVerifiedAt = input.tradeRoleVerifiedAt;
+      } else if (itemChanged) {
+        current.tradeRole = 'unknown';
+        current.tradeRoleSource = 'unresolved';
+        current.tradeRoleItemRef = undefined;
+        current.itemSellerRef = undefined;
+        current.tradeRoleVerifiedAt = undefined;
+      }
       if (input.unreadCount !== undefined) current.unreadCount = Math.max(0, Math.trunc(input.unreadCount));
       if (input.lastMessageAt && (!current.lastMessageAt || input.lastMessageAt >= current.lastMessageAt)) {
         current.lastMessagePreview = input.lastMessagePreview ?? current.lastMessagePreview;
@@ -1252,12 +1266,40 @@ export class MemoryStore implements Store {
       current.version += 1;
       return { ...current };
     }
-    const created = await this.createConversation({ adminId: input.adminId, accountId: input.accountId, buyerRef: input.buyerRef, buyerDisplayName: input.buyerDisplayName, buyerAvatarUrl: input.buyerAvatarUrl, itemRef: input.itemRef, itemTitle: input.itemTitle, itemImageUrl: input.itemImageUrl, externalConversationRef: input.externalConversationRef });
+    const created = await this.createConversation({
+      adminId: input.adminId,
+      accountId: input.accountId,
+      buyerRef: input.buyerRef,
+      buyerDisplayName: input.buyerDisplayName,
+      buyerAvatarUrl: input.buyerAvatarUrl,
+      itemRef: input.itemRef,
+      itemTitle: input.itemTitle,
+      itemImageUrl: input.itemImageUrl,
+      tradeRole: input.tradeRole ?? 'unknown',
+      tradeRoleSource: input.tradeRoleSource ?? (input.tradeRole ? undefined : 'unresolved'),
+      tradeRoleItemRef: input.tradeRoleItemRef,
+      itemSellerRef: input.itemSellerRef,
+      tradeRoleVerifiedAt: input.tradeRoleVerifiedAt,
+      externalConversationRef: input.externalConversationRef,
+    });
     const current = this.conversations.get(created.id)!;
     current.unreadCount = Math.max(0, Math.trunc(input.unreadCount ?? 0));
     current.lastMessagePreview = input.lastMessagePreview;
     current.lastMessageAt = input.lastMessageAt;
     current.updatedAt = input.lastMessageAt ?? current.updatedAt;
+    return { ...current };
+  }
+
+  async updateConversationTradeRole(input: { adminId: string; conversationId: string; tradeRole: ConversationTradeRole; tradeRoleSource?: ConversationTradeRoleSource; tradeRoleItemRef?: string; itemSellerRef?: string; tradeRoleVerifiedAt?: string }): Promise<ConversationRecord | undefined> {
+    const current = this.conversations.get(input.conversationId);
+    if (!current || !(await this.hasAccountScope(input.adminId, current.accountId))) return undefined;
+    current.tradeRole = input.tradeRole;
+    current.tradeRoleSource = input.tradeRoleSource;
+    current.tradeRoleItemRef = input.tradeRoleItemRef;
+    current.itemSellerRef = input.itemSellerRef;
+    current.tradeRoleVerifiedAt = input.tradeRoleVerifiedAt ?? new Date().toISOString();
+    current.version += 1;
+    current.updatedAt = new Date().toISOString();
     return { ...current };
   }
 
@@ -1355,10 +1397,12 @@ export class MemoryStore implements Store {
     return { message: { ...message, riskFlags: [...message.riskFlags] }, event: { ...event, payload: { ...event.payload } } };
   }
 
-  async createConversation(input: { adminId: string; accountId: string; buyerRef: string; buyerDisplayName?: string; buyerAvatarUrl?: string; itemRef?: string; itemTitle?: string; itemImageUrl?: string; externalConversationRef?: string }): Promise<ConversationRecord> {
+  async createConversation(input: { adminId: string; accountId: string; buyerRef: string; buyerDisplayName?: string; buyerAvatarUrl?: string; itemRef?: string; itemTitle?: string; itemImageUrl?: string; tradeRole?: ConversationTradeRole; tradeRoleSource?: ConversationTradeRoleSource; tradeRoleItemRef?: string; itemSellerRef?: string; tradeRoleVerifiedAt?: string; externalConversationRef?: string }): Promise<ConversationRecord> {
     if (!(await this.hasAccountScope(input.adminId, input.accountId))) throw new Error('ACCOUNT_SCOPE_FORBIDDEN');
     const now = new Date().toISOString();
-    const conversation: ConversationRecord = { id: createId(), accountId: input.accountId, externalConversationRef: input.externalConversationRef, buyerRef: input.buyerRef, buyerDisplayName: input.buyerDisplayName, buyerAvatarUrl: input.buyerAvatarUrl, itemRef: input.itemRef, itemTitle: input.itemTitle, itemImageUrl: input.itemImageUrl, unreadCount: 0, handlingMode: 'ai', version: 1, createdAt: now, updatedAt: now };
+    const tradeRole: ConversationTradeRole = input.tradeRole ?? 'seller';
+    const tradeRoleSource: ConversationTradeRoleSource | undefined = input.tradeRoleSource ?? (input.tradeRole ? undefined : 'local_seed');
+    const conversation: ConversationRecord = { id: createId(), accountId: input.accountId, externalConversationRef: input.externalConversationRef, buyerRef: input.buyerRef, buyerDisplayName: input.buyerDisplayName, buyerAvatarUrl: input.buyerAvatarUrl, itemRef: input.itemRef, itemTitle: input.itemTitle, itemImageUrl: input.itemImageUrl, tradeRole, tradeRoleSource, tradeRoleItemRef: input.tradeRoleItemRef, itemSellerRef: input.itemSellerRef, tradeRoleVerifiedAt: input.tradeRoleVerifiedAt, unreadCount: 0, handlingMode: 'ai', version: 1, createdAt: now, updatedAt: now };
     this.conversations.set(conversation.id, conversation);
     this.conversationEvents.set(conversation.id, []);
     this.conversationCursors.set(conversation.id, 0);
@@ -1518,7 +1562,7 @@ export class MemoryStore implements Store {
     const inbound = this.messages.get(run.inboundMessageId);
     const product = run.productId ? this.products.get(run.productId) : undefined;
     const durationMs = Math.max(0, Date.parse(run.updatedAt) - Date.parse(run.createdAt));
-    return { ...run, ...projectAutoReplyRun(run), riskFlags: [...run.riskFlags], orderRefs: [...run.orderRefs], stage: autoReplyStageForStatus(run.status), durationMs, buyerDisplayName: conversation?.buyerDisplayName, productTitle: product?.title, inboundMessagePreview: inbound?.bodyText?.slice(0, 180) };
+    return { ...run, ...projectAutoReplyRun(run), riskFlags: [...run.riskFlags], orderRefs: [...run.orderRefs], stage: autoReplyStageForStatus(run.status), durationMs, buyerDisplayName: conversation?.buyerDisplayName, conversationTradeRole: conversation?.tradeRole, conversationTradeRoleSource: conversation?.tradeRoleSource, itemSellerRef: conversation?.itemSellerRef, productTitle: product?.title, inboundMessagePreview: inbound?.bodyText?.slice(0, 180) };
   }
 
   async markMessagesReadByExternalRef(input: { adminId: string; conversationId: string; externalMessageRef: string; readAt?: string }): Promise<{ messages: MessageRecord[]; events: ConversationEventRecord[] }> {

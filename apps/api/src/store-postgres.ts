@@ -7,7 +7,7 @@ import { Pool, type PoolClient } from 'pg';
 import { beginPostgresCredentialLogin, writePostgresCredential, type ExplicitCredentialWrite } from './credential-generation-postgres.js';
 import type { AccountVerificationRisk, CredentialRefreshUpdate, VerificationRecoveryRequest } from './domain.js';
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
-import type { AccountListQuery, AccountListResult, AccountRecord, AccountScopeRecord, AgentSessionRecord, AdminRecord, AuditEventRecord, AutoReplyActivitySummary, AutoReplyAgentConfig, AutoReplyAgentConfigPatch, AutoReplyAgentConfigRecord, AutoReplyOutboxRecord, AutoReplyRepairPolicyBundle, AutoReplyRunDetailRecord, AutoReplyRunEventRecord, AutoReplyRunListItem, AutoReplyRunListQuery, AutoReplyRunListResult, AutoReplyRunRecord, AutoReplyRunUpdate, AutoReplyDecision, AutoReplyRunStage, AutoReplyRunStatus, AutoReplyConversationContext, AutoReplyConversationListQuery, AutoReplyConversationListResult, AutoReplyMessageContext, AutoReplyMessageListQuery, AutoReplyMessageListResult, AutoReplyOrderContext, AutoReplyOrderListQuery, AutoReplyOrderListResult, AutoReplyProductContext, AutoReplyProductListQuery, AutoReplyProductListResult, AutoReplyProductLookup, ConversationEventRecord, ConversationListQuery, ConversationListResult, ConversationRecord, CouponAssetRecord, CouponBatchListQuery, CouponBatchListResult, CouponBatchMetadata, CouponBatchRecord, CouponBatchStatus, CouponBindingRecord, CouponItemRecord, CouponReservationPurpose, CouponReservationRecord, CredentialRecord, CredentialRefRecord, CredentialRefStatus, DeliveryRecord, DeliveryRecordStatus, IdempotencyRecord, InboundInboxRecord, InboundQuarantineRecord, LoginSessionRecord, MessageListQuery, MessageListResult, MessageRecord, ModelProviderRoutingRecord, ModelProviderRoutingMode, OrderListQuery, OrderListResult, OrderRecord, OrderSource, OrderUpsertResult, ProductAssetRecord, ProductAutomationBatchResult, ProductAutomationConfig, ProductAutomationConfigRecord, ProductKnowledgeBaseMessageRecord, ProductListQuery, ProductListResult, ProductPatch, ProductRecord, ProductSkuRecord, ProductStatus, RunEventRecord, RunRecord, RunStatus, SessionRecord, StepRecord, StepStatus, Store, WorkspaceConfirmationRecord, WorkspaceMessageRecord, WorkspaceMessageType, XianyuItemDetailPersistenceInput, XianyuOrderItem, XianyuProductItem, ProductUpsertResult, AutomationExecutionLedgerRecord } from './domain.js';
+import type { AccountListQuery, AccountListResult, AccountRecord, AccountScopeRecord, AgentSessionRecord, AdminRecord, AuditEventRecord, AutoReplyActivitySummary, AutoReplyAgentConfig, AutoReplyAgentConfigPatch, AutoReplyAgentConfigRecord, AutoReplyOutboxRecord, AutoReplyRepairPolicyBundle, AutoReplyRunDetailRecord, AutoReplyRunEventRecord, AutoReplyRunListItem, AutoReplyRunListQuery, AutoReplyRunListResult, AutoReplyRunRecord, AutoReplyRunUpdate, AutoReplyDecision, AutoReplyRunStage, AutoReplyRunStatus, AutoReplyConversationContext, AutoReplyConversationListQuery, AutoReplyConversationListResult, AutoReplyMessageContext, AutoReplyMessageListQuery, AutoReplyMessageListResult, AutoReplyOrderContext, AutoReplyOrderListQuery, AutoReplyOrderListResult, AutoReplyProductContext, AutoReplyProductListQuery, AutoReplyProductListResult, AutoReplyProductLookup, ConversationEventRecord, ConversationListQuery, ConversationListResult, ConversationRecord, ConversationTradeRole, ConversationTradeRoleSource, CouponAssetRecord, CouponBatchListQuery, CouponBatchListResult, CouponBatchMetadata, CouponBatchRecord, CouponBatchStatus, CouponBindingRecord, CouponItemRecord, CouponReservationPurpose, CouponReservationRecord, CredentialRecord, CredentialRefRecord, CredentialRefStatus, DeliveryRecord, DeliveryRecordStatus, IdempotencyRecord, InboundInboxRecord, InboundQuarantineRecord, LoginSessionRecord, MessageListQuery, MessageListResult, MessageRecord, ModelProviderRoutingRecord, ModelProviderRoutingMode, OrderListQuery, OrderListResult, OrderRecord, OrderSource, OrderUpsertResult, ProductAssetRecord, ProductAutomationBatchResult, ProductAutomationConfig, ProductAutomationConfigRecord, ProductKnowledgeBaseMessageRecord, ProductListQuery, ProductListResult, ProductPatch, ProductRecord, ProductSkuRecord, ProductStatus, RunEventRecord, RunRecord, RunStatus, SessionRecord, StepRecord, StepStatus, Store, WorkspaceConfirmationRecord, WorkspaceMessageRecord, WorkspaceMessageType, XianyuItemDetailPersistenceInput, XianyuOrderItem, XianyuProductItem, ProductUpsertResult, AutomationExecutionLedgerRecord } from './domain.js';
 import { autoReplyStageForStatus } from './domain.js';
 import { projectAutoReplyRun } from './auto-reply-activity-projection.js';
 import { createId, digestJson } from './security.js';
@@ -1642,10 +1642,83 @@ export class PostgresStore implements Store {
     return result.rows[0] ? this.toConversation(result.rows[0]) : undefined;
   }
 
-  async upsertExternalConversation(input: { adminId: string; accountId: string; externalConversationRef: string; buyerRef: string; buyerDisplayName?: string; buyerAvatarUrl?: string; itemRef?: string; itemTitle?: string; itemImageUrl?: string; unreadCount?: number; lastMessagePreview?: string; lastMessageAt?: string }): Promise<ConversationRecord> {
+  async upsertExternalConversation(input: { adminId: string; accountId: string; externalConversationRef: string; buyerRef: string; buyerDisplayName?: string; buyerAvatarUrl?: string; itemRef?: string; itemTitle?: string; itemImageUrl?: string; tradeRole?: ConversationTradeRole; tradeRoleSource?: ConversationTradeRoleSource; tradeRoleItemRef?: string; itemSellerRef?: string; tradeRoleVerifiedAt?: string; unreadCount?: number; lastMessagePreview?: string; lastMessageAt?: string }): Promise<ConversationRecord> {
     if (!(await this.hasAccountScope(input.adminId, input.accountId))) throw new Error('ACCOUNT_SCOPE_FORBIDDEN');
-    const result = await this.pool.query("insert into messages.conversations (id,account_id,external_conversation_ref,buyer_ref,buyer_display_name,buyer_avatar_url,item_ref,item_title,item_image_url,unread_count,last_message_preview,last_message_at) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) on conflict (account_id,external_conversation_ref) where external_conversation_ref is not null do update set buyer_ref=excluded.buyer_ref,buyer_display_name=coalesce(excluded.buyer_display_name,messages.conversations.buyer_display_name),buyer_avatar_url=coalesce(excluded.buyer_avatar_url,messages.conversations.buyer_avatar_url),item_ref=coalesce(excluded.item_ref,messages.conversations.item_ref),item_title=coalesce(excluded.item_title,messages.conversations.item_title),item_image_url=coalesce(excluded.item_image_url,messages.conversations.item_image_url),unread_count=coalesce(excluded.unread_count,messages.conversations.unread_count),last_message_preview=case when excluded.last_message_at is not null and (messages.conversations.last_message_at is null or excluded.last_message_at>=messages.conversations.last_message_at) then coalesce(excluded.last_message_preview,messages.conversations.last_message_preview) else messages.conversations.last_message_preview end,last_message_at=case when excluded.last_message_at is not null and (messages.conversations.last_message_at is null or excluded.last_message_at>=messages.conversations.last_message_at) then excluded.last_message_at else messages.conversations.last_message_at end,version=messages.conversations.version+1,updated_at=greatest(messages.conversations.updated_at, coalesce(excluded.last_message_at, messages.conversations.updated_at)) returning *", [createId(), input.accountId, input.externalConversationRef, input.buyerRef, input.buyerDisplayName ?? null, input.buyerAvatarUrl ?? null, input.itemRef ?? null, input.itemTitle ?? null, input.itemImageUrl ?? null, input.unreadCount ?? 0, input.lastMessagePreview ?? null, input.lastMessageAt ?? null]);
+    const hasTradeRole = input.tradeRole !== undefined;
+    const insertRole: ConversationTradeRole = input.tradeRole ?? 'unknown';
+    const insertRoleSource: ConversationTradeRoleSource | null = input.tradeRoleSource ?? (hasTradeRole ? null : 'unresolved');
+    const result = await this.pool.query(`insert into messages.conversations (
+        id,account_id,external_conversation_ref,buyer_ref,buyer_display_name,buyer_avatar_url,item_ref,item_title,item_image_url,
+        trade_role,trade_role_source,trade_role_item_ref,item_seller_ref,trade_role_verified_at,
+        unread_count,last_message_preview,last_message_at
+      ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+      on conflict (account_id,external_conversation_ref) where external_conversation_ref is not null do update set
+        buyer_ref=excluded.buyer_ref,
+        buyer_display_name=coalesce(excluded.buyer_display_name,messages.conversations.buyer_display_name),
+        buyer_avatar_url=coalesce(excluded.buyer_avatar_url,messages.conversations.buyer_avatar_url),
+        item_ref=coalesce(excluded.item_ref,messages.conversations.item_ref),
+        item_title=case when excluded.item_ref is not null and messages.conversations.item_ref is not null and excluded.item_ref <> messages.conversations.item_ref then excluded.item_title else coalesce(excluded.item_title,messages.conversations.item_title) end,
+        item_image_url=case when excluded.item_ref is not null and messages.conversations.item_ref is not null and excluded.item_ref <> messages.conversations.item_ref then excluded.item_image_url else coalesce(excluded.item_image_url,messages.conversations.item_image_url) end,
+        trade_role=case
+          when $18::boolean then excluded.trade_role
+          when excluded.item_ref is not null and messages.conversations.item_ref is not null and excluded.item_ref <> messages.conversations.item_ref then 'unknown'
+          else messages.conversations.trade_role
+        end,
+        trade_role_source=case
+          when $18::boolean then excluded.trade_role_source
+          when excluded.item_ref is not null and messages.conversations.item_ref is not null and excluded.item_ref <> messages.conversations.item_ref then 'unresolved'
+          else messages.conversations.trade_role_source
+        end,
+        trade_role_item_ref=case
+          when $18::boolean then excluded.trade_role_item_ref
+          when excluded.item_ref is not null and messages.conversations.item_ref is not null and excluded.item_ref <> messages.conversations.item_ref then null
+          else messages.conversations.trade_role_item_ref
+        end,
+        item_seller_ref=case
+          when $18::boolean then excluded.item_seller_ref
+          when excluded.item_ref is not null and messages.conversations.item_ref is not null and excluded.item_ref <> messages.conversations.item_ref then null
+          else messages.conversations.item_seller_ref
+        end,
+        trade_role_verified_at=case
+          when $18::boolean then excluded.trade_role_verified_at
+          when excluded.item_ref is not null and messages.conversations.item_ref is not null and excluded.item_ref <> messages.conversations.item_ref then null
+          else messages.conversations.trade_role_verified_at
+        end,
+        unread_count=coalesce(excluded.unread_count,messages.conversations.unread_count),
+        last_message_preview=case when excluded.last_message_at is not null and (messages.conversations.last_message_at is null or excluded.last_message_at>=messages.conversations.last_message_at) then coalesce(excluded.last_message_preview,messages.conversations.last_message_preview) else messages.conversations.last_message_preview end,
+        last_message_at=case when excluded.last_message_at is not null and (messages.conversations.last_message_at is null or excluded.last_message_at>=messages.conversations.last_message_at) then excluded.last_message_at else messages.conversations.last_message_at end,
+        version=messages.conversations.version+1,
+        updated_at=greatest(messages.conversations.updated_at, coalesce(excluded.last_message_at, messages.conversations.updated_at))
+      returning *`, [
+      createId(), input.accountId, input.externalConversationRef, input.buyerRef,
+      input.buyerDisplayName ?? null, input.buyerAvatarUrl ?? null, input.itemRef ?? null, input.itemTitle ?? null, input.itemImageUrl ?? null,
+      insertRole, insertRoleSource, input.tradeRoleItemRef ?? null, input.itemSellerRef ?? null, input.tradeRoleVerifiedAt ?? null,
+      input.unreadCount ?? 0, input.lastMessagePreview ?? null, input.lastMessageAt ?? null, hasTradeRole,
+    ]);
     return this.toConversation(result.rows[0]);
+  }
+
+  async updateConversationTradeRole(input: { adminId: string; conversationId: string; tradeRole: ConversationTradeRole; tradeRoleSource?: ConversationTradeRoleSource; tradeRoleItemRef?: string; itemSellerRef?: string; tradeRoleVerifiedAt?: string }): Promise<ConversationRecord | undefined> {
+    const result = await this.pool.query(`update messages.conversations c
+      set trade_role=$3,
+          trade_role_source=$4,
+          trade_role_item_ref=$5,
+          item_seller_ref=$6,
+          trade_role_verified_at=coalesce($7::timestamptz, now()),
+          version=c.version+1,
+          updated_at=now()
+      where c.id=$1
+        and exists (select 1 from auth.account_scopes scope where scope.account_id=c.account_id and scope.admin_id=$2 and scope.status='active' and (scope.expires_at is null or scope.expires_at>now()))
+      returning c.*`, [
+      input.conversationId,
+      input.adminId,
+      input.tradeRole,
+      input.tradeRoleSource ?? null,
+      input.tradeRoleItemRef ?? null,
+      input.itemSellerRef ?? null,
+      input.tradeRoleVerifiedAt ?? null,
+    ]);
+    return result.rows[0] ? this.toConversation(result.rows[0]) : undefined;
   }
 
   async listMessages(adminId: string, conversationId: string, query: MessageListQuery): Promise<MessageListResult> {
@@ -1690,6 +1763,7 @@ export class PostgresStore implements Store {
       join messages.conversations c on c.id=m.conversation_id
       join products.products p on p.id=$2::uuid and p.account_id=c.account_id
       where exists (select 1 from auth.account_scopes scope where scope.account_id=p.account_id and scope.admin_id=$1 and scope.status='active' and (scope.expires_at is null or scope.expires_at>now()))
+        and c.trade_role <> 'buyer'
         and (c.item_ref=p.id::text or c.item_ref=p.external_product_ref or m.product_ref=p.id::text or m.product_ref=p.external_product_ref)
       order by m.created_at asc, m.id asc`, [adminId, productId]);
     return result.rows.map((row) => ({ conversationId: String(row.conversation_id), conversationItemRef: row.conversation_item_ref ? String(row.conversation_item_ref) : undefined, conversationItemTitle: row.conversation_item_title ? String(row.conversation_item_title) : undefined, message: this.toMessage(row) }));
@@ -1763,9 +1837,11 @@ export class PostgresStore implements Store {
     }
   }
 
-  async createConversation(input: { adminId: string; accountId: string; buyerRef: string; buyerDisplayName?: string; buyerAvatarUrl?: string; itemRef?: string; itemTitle?: string; itemImageUrl?: string; externalConversationRef?: string }): Promise<ConversationRecord> {
+  async createConversation(input: { adminId: string; accountId: string; buyerRef: string; buyerDisplayName?: string; buyerAvatarUrl?: string; itemRef?: string; itemTitle?: string; itemImageUrl?: string; tradeRole?: ConversationTradeRole; tradeRoleSource?: ConversationTradeRoleSource; tradeRoleItemRef?: string; itemSellerRef?: string; tradeRoleVerifiedAt?: string; externalConversationRef?: string }): Promise<ConversationRecord> {
     if (!(await this.hasAccountScope(input.adminId, input.accountId))) throw new Error('ACCOUNT_SCOPE_FORBIDDEN');
-    const result = await this.pool.query('insert into messages.conversations (id,account_id,external_conversation_ref,buyer_ref,buyer_display_name,buyer_avatar_url,item_ref,item_title,item_image_url) values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning *', [createId(), input.accountId, input.externalConversationRef ?? null, input.buyerRef, input.buyerDisplayName ?? null, input.buyerAvatarUrl ?? null, input.itemRef ?? null, input.itemTitle ?? null, input.itemImageUrl ?? null]);
+    const tradeRole: ConversationTradeRole = input.tradeRole ?? 'seller';
+    const tradeRoleSource: ConversationTradeRoleSource | null = input.tradeRoleSource ?? (input.tradeRole ? null : 'local_seed');
+    const result = await this.pool.query('insert into messages.conversations (id,account_id,external_conversation_ref,buyer_ref,buyer_display_name,buyer_avatar_url,item_ref,item_title,item_image_url,trade_role,trade_role_source,trade_role_item_ref,item_seller_ref,trade_role_verified_at) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) returning *', [createId(), input.accountId, input.externalConversationRef ?? null, input.buyerRef, input.buyerDisplayName ?? null, input.buyerAvatarUrl ?? null, input.itemRef ?? null, input.itemTitle ?? null, input.itemImageUrl ?? null, tradeRole, tradeRoleSource, input.tradeRoleItemRef ?? null, input.itemSellerRef ?? null, input.tradeRoleVerifiedAt ?? null]);
     return this.toConversation(result.rows[0]);
   }
 
@@ -1917,12 +1993,12 @@ export class PostgresStore implements Store {
     const total = Number(count.rows[0]?.count ?? 0);
     const limitIndex = params.length + 1;
     const offsetIndex = params.length + 2;
-    const rows = await this.pool.query(`select r.*, c.buyer_display_name, p.title as product_title, m.body_text as inbound_message_preview, extract(epoch from (r.updated_at-r.created_at))*1000 as duration_ms from messages.auto_reply_runs r left join messages.conversations c on c.id=r.conversation_id left join products.products p on p.id=r.product_id left join messages.messages m on m.id=r.inbound_message_id where ${where} order by r.created_at desc, r.id desc limit $${limitIndex} offset $${offsetIndex}`, [...params, pageSize, (page - 1) * pageSize]);
+    const rows = await this.pool.query(`select r.*, c.buyer_display_name, c.trade_role as conversation_trade_role, c.trade_role_source as conversation_trade_role_source, c.item_seller_ref, p.title as product_title, m.body_text as inbound_message_preview, extract(epoch from (r.updated_at-r.created_at))*1000 as duration_ms from messages.auto_reply_runs r left join messages.conversations c on c.id=r.conversation_id left join products.products p on p.id=r.product_id left join messages.messages m on m.id=r.inbound_message_id where ${where} order by r.created_at desc, r.id desc limit $${limitIndex} offset $${offsetIndex}`, [...params, pageSize, (page - 1) * pageSize]);
     return { items: rows.rows.map((row) => this.toAutoReplyRunListItem(row)), page, pageSize, total, totalPages: Math.max(1, Math.ceil(total / pageSize)) };
   }
 
   async getAutoReplyRunDetail(adminId: string, runId: string): Promise<AutoReplyRunDetailRecord | undefined> {
-    const result = await this.pool.query(`select r.*, c.buyer_display_name, p.title as product_title, m.body_text as inbound_message_preview, extract(epoch from (r.updated_at-r.created_at))*1000 as duration_ms from messages.auto_reply_runs r left join messages.conversations c on c.id=r.conversation_id left join products.products p on p.id=r.product_id left join messages.messages m on m.id=r.inbound_message_id where r.id=$1 and r.admin_id=$2 and exists (select 1 from auth.account_scopes scope where scope.admin_id=$2 and scope.account_id=r.account_id and scope.status='active' and (scope.expires_at is null or scope.expires_at>now()))`, [runId, adminId]);
+    const result = await this.pool.query(`select r.*, c.buyer_display_name, c.trade_role as conversation_trade_role, c.trade_role_source as conversation_trade_role_source, c.item_seller_ref, p.title as product_title, m.body_text as inbound_message_preview, extract(epoch from (r.updated_at-r.created_at))*1000 as duration_ms from messages.auto_reply_runs r left join messages.conversations c on c.id=r.conversation_id left join products.products p on p.id=r.product_id left join messages.messages m on m.id=r.inbound_message_id where r.id=$1 and r.admin_id=$2 and exists (select 1 from auth.account_scopes scope where scope.admin_id=$2 and scope.account_id=r.account_id and scope.status='active' and (scope.expires_at is null or scope.expires_at>now()))`, [runId, adminId]);
     if (!result.rows[0]) return undefined;
     const run = this.toAutoReplyRunListItem(result.rows[0]);
     const [events, conversation, inboundResult, outboundResult, product] = await Promise.all([
@@ -2732,7 +2808,7 @@ export class PostgresStore implements Store {
     };
   }
 
-  private toConversation(row: Row): ConversationRecord { return { id: String(row.id), accountId: String(row.account_id), externalConversationRef: row.external_conversation_ref ? String(row.external_conversation_ref) : undefined, buyerRef: String(row.buyer_ref), buyerDisplayName: row.buyer_display_name ? String(row.buyer_display_name) : undefined, buyerAvatarUrl: row.buyer_avatar_url ? String(row.buyer_avatar_url) : undefined, itemRef: row.item_ref ? String(row.item_ref) : undefined, itemTitle: row.item_title ? String(row.item_title) : undefined, itemImageUrl: row.item_image_url ? String(row.item_image_url) : undefined, unreadCount: Number(row.unread_count ?? 0), lastMessagePreview: row.last_message_preview ? String(row.last_message_preview) : undefined, lastMessageAt: iso(row.last_message_at), handlingMode: row.handling_mode as ConversationRecord['handlingMode'], version: Number(row.version ?? 1), createdAt: dateIso(row.created_at), updatedAt: dateIso(row.updated_at) }; }
+  private toConversation(row: Row): ConversationRecord { const rawRole = row.trade_role ? String(row.trade_role) : 'unknown'; const tradeRole: ConversationTradeRole = rawRole === 'seller' || rawRole === 'buyer' ? rawRole : 'unknown'; return { id: String(row.id), accountId: String(row.account_id), externalConversationRef: row.external_conversation_ref ? String(row.external_conversation_ref) : undefined, buyerRef: String(row.buyer_ref), buyerDisplayName: row.buyer_display_name ? String(row.buyer_display_name) : undefined, buyerAvatarUrl: row.buyer_avatar_url ? String(row.buyer_avatar_url) : undefined, itemRef: row.item_ref ? String(row.item_ref) : undefined, itemTitle: row.item_title ? String(row.item_title) : undefined, itemImageUrl: row.item_image_url ? String(row.item_image_url) : undefined, tradeRole, tradeRoleSource: row.trade_role_source ? String(row.trade_role_source) as ConversationTradeRoleSource : undefined, tradeRoleItemRef: row.trade_role_item_ref ? String(row.trade_role_item_ref) : undefined, itemSellerRef: row.item_seller_ref ? String(row.item_seller_ref) : undefined, tradeRoleVerifiedAt: iso(row.trade_role_verified_at), unreadCount: Number(row.unread_count ?? 0), lastMessagePreview: row.last_message_preview ? String(row.last_message_preview) : undefined, lastMessageAt: iso(row.last_message_at), handlingMode: row.handling_mode as ConversationRecord['handlingMode'], version: Number(row.version ?? 1), createdAt: dateIso(row.created_at), updatedAt: dateIso(row.updated_at) }; }
   private toMessage(row: Row): MessageRecord { const riskFlags = Array.isArray(row.risk_flags) ? row.risk_flags.map(String) : []; return { id: String(row.id), conversationId: String(row.conversation_id), accountId: String(row.account_id), direction: row.direction as MessageRecord['direction'], senderRole: row.sender_role as MessageRecord['senderRole'], bodyType: row.body_type as MessageRecord['bodyType'], bodyText: row.body_text ? String(row.body_text) : undefined, bodyRef: row.body_ref ? String(row.body_ref) : undefined, redactionState: row.redaction_state as MessageRecord['redactionState'], status: row.status as MessageRecord['status'], readStatus: Number(row.read_status ?? 0) === 2 ? 2 : 0, readAt: iso(row.read_at), externalMessageRef: row.external_message_ref ? String(row.external_message_ref) : undefined, source: row.source as MessageRecord['source'], orderRef: row.order_ref ? String(row.order_ref) : undefined, productRef: row.product_ref ? String(row.product_ref) : undefined, riskFlags, handlingMode: row.handling_mode as MessageRecord['handlingMode'], createdAt: new Date(String(row.created_at)).toISOString() }; }
   private toAutoReplyRun(row: Row): AutoReplyRunRecord {
     const riskFlags = Array.isArray(row.risk_flags) ? row.risk_flags.map(String) : [];
@@ -2741,7 +2817,7 @@ export class PostgresStore implements Store {
   }
   private toAutoReplyRunEvent(row: Row): AutoReplyRunEventRecord { const payload = row.payload_json && typeof row.payload_json === 'object' && !Array.isArray(row.payload_json) ? row.payload_json as Record<string, unknown> : {}; return { id: String(row.id), runId: String(row.run_id), accountId: String(row.account_id), sequence: Number(row.sequence), eventType: String(row.event_type), stage: row.stage as AutoReplyRunStage, status: row.status as AutoReplyRunStatus, occurredAt: dateIso(row.occurred_at), durationMs: row.duration_ms === null || row.duration_ms === undefined ? undefined : Number(row.duration_ms), traceId: row.trace_id ? String(row.trace_id) : undefined, payload: { ...payload } }; }
   private toInboundInbox(row: Row): InboundInboxRecord { return { id: String(row.id), adminId: String(row.admin_id), accountId: String(row.account_id), conversationId: String(row.conversation_id), inboundMessageId: String(row.inbound_message_id), externalConversationRef: String(row.external_conversation_ref), externalMessageRef: String(row.external_message_ref), sourceEventId: row.source_event_id ? String(row.source_event_id) : undefined, sourceSequence: row.source_sequence === null || row.source_sequence === undefined ? undefined : Number(row.source_sequence), status: row.status as InboundInboxRecord['status'], attempt: Number(row.attempt ?? 0), availableAt: dateIso(row.available_at), lockedAt: iso(row.locked_at), leaseExpiresAt: iso(row.lease_expires_at), leaseOwner: row.lease_owner ? String(row.lease_owner) : undefined, lastErrorCode: row.last_error_code ? String(row.last_error_code) : undefined, lastErrorDigest: row.last_error_digest ? String(row.last_error_digest) : undefined, lastErrorAt: iso(row.last_error_at), processedAt: iso(row.processed_at), createdAt: dateIso(row.created_at), updatedAt: dateIso(row.updated_at) }; }
-  private toAutoReplyRunListItem(row: Row): AutoReplyRunListItem { const run = this.toAutoReplyRun(row); return { ...run, ...projectAutoReplyRun(run), stage: autoReplyStageForStatus(run.status), durationMs: Math.max(0, Number(row.duration_ms ?? (Date.parse(run.updatedAt) - Date.parse(run.createdAt)))), buyerDisplayName: row.buyer_display_name ? String(row.buyer_display_name) : undefined, productTitle: row.product_title ? String(row.product_title) : undefined, inboundMessagePreview: row.inbound_message_preview ? String(row.inbound_message_preview).slice(0, 180) : undefined }; }
+  private toAutoReplyRunListItem(row: Row): AutoReplyRunListItem { const run = this.toAutoReplyRun(row); const rawRole = row.conversation_trade_role ? String(row.conversation_trade_role) : undefined; const conversationTradeRole: ConversationTradeRole | undefined = rawRole === 'seller' || rawRole === 'buyer' || rawRole === 'unknown' ? rawRole : undefined; return { ...run, ...projectAutoReplyRun(run), stage: autoReplyStageForStatus(run.status), durationMs: Math.max(0, Number(row.duration_ms ?? (Date.parse(run.updatedAt) - Date.parse(run.createdAt)))), buyerDisplayName: row.buyer_display_name ? String(row.buyer_display_name) : undefined, conversationTradeRole, conversationTradeRoleSource: row.conversation_trade_role_source ? String(row.conversation_trade_role_source) as ConversationTradeRoleSource : undefined, itemSellerRef: row.item_seller_ref ? String(row.item_seller_ref) : undefined, productTitle: row.product_title ? String(row.product_title) : undefined, inboundMessagePreview: row.inbound_message_preview ? String(row.inbound_message_preview).slice(0, 180) : undefined }; }
   private statusForAutoReplyStage(stage: AutoReplyRunStage): AutoReplyRunStatus { const map: Record<AutoReplyRunStage, AutoReplyRunStatus> = { gateway_received: 'received', intent_recognition: 'classified', context_read: 'context_loaded', reply_generation: 'generated', sending: 'simulated', persisted: 'persisted', handoff: 'handoff', skipped: 'skipped', failed: 'failed' }; return map[stage]; }
   private toConversationEvent(row: Row): ConversationEventRecord { const payload = row.payload_json && typeof row.payload_json === 'object' && !Array.isArray(row.payload_json) ? row.payload_json as Record<string, unknown> : {}; return { eventId: String(row.event_id), conversationId: String(row.conversation_id), accountId: String(row.account_id), cursor: Number(row.cursor), type: row.type as ConversationEventRecord['type'], occurredAt: new Date(String(row.occurred_at)).toISOString(), traceId: String(row.trace_id), payload }; }
 

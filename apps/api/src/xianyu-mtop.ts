@@ -351,6 +351,19 @@ export class XianyuMtopClient {
       .fetchItemDetail(adminId, accountId, itemId);
   }
 
+  /** Passive item detail lookup for conversation trade-role verification.
+   * Uses an isolated client without account health hooks so a deleted/delisted
+   * item (FAIL_BIZ_ITEM_DEL_NOT_FOUND) never degrades a healthy seller account. */
+  async fetchItemDetailForRoleLookup(adminId: string, accountId: string, itemId: string): Promise<{ sellerId?: string; notFound?: boolean }> {
+    const response = await new XianyuMtopClient({ timeoutMs: Math.min(this.timeoutMs, 4_000), loadCredential: this.loadCredential, saveCookie: this.saveCookie })
+      .fetchItemDetail(adminId, accountId, itemId);
+    const sellerId = response.summary?.seller?.sellerId;
+    if (sellerId) return { sellerId };
+    const ret = Array.isArray(response.response?.ret) ? response.response.ret.map(String).join(' ') : '';
+    const notFound = /ITEM_DEL_NOT_FOUND|ITEM_NOT_FOUND|不存在|已删除/i.test(`${response.message ?? ''} ${ret}`);
+    return { notFound };
+  }
+
   /** Recovery owns the risk revision; do not recursively run ordinary hooks. */
   async recheckReadRequest(adminId: string, accountId: string, request: XianyuReadRequest): Promise<MtopResult> {
     const checked = resolveVerificationReadRequest(request.api, request);

@@ -4,6 +4,14 @@ import type { MessageService } from './messages.js';
 import type { AutoReplySendInput, AutoReplySender } from './auto-reply.js';
 import { digestJson } from './security.js';
 import { assertXianyuSystemUserPoolReady, isXianyuSystemUser, XIANYU_SYSTEM_USER_IGNORED } from './xianyu-system-users.js';
+import { CONVERSATION_BUYER_ROLE_IGNORED, CONVERSATION_ROLE_UNVERIFIED, evaluateSellerAutoReplyRoleGate } from './conversation-trade-role.js';
+
+const NON_RETRYABLE_POLICY_CODES = new Set<string>([
+  XIANYU_SYSTEM_USER_IGNORED,
+  CONVERSATION_BUYER_ROLE_IGNORED,
+  CONVERSATION_ROLE_UNVERIFIED,
+  'AUTO_REPLY_DISABLED',
+]);
 
 export const AUTO_REPLY_SEND_OUTBOX_SCOPE = 'auto_reply_send';
 
@@ -20,6 +28,7 @@ export interface AutoReplyOutboxSenderOptions {
   workerId?: string;
   leaseMs?: number;
   retryDelayMs?: number;
+  assertAutoReplyEnabled?: (adminId: string, accountId: string) => Promise<void>;
 }
 
 export interface AutoReplyOutboxRecoveryResult {
@@ -37,6 +46,7 @@ export class ReliableExternalAutoReplySender implements AutoReplySender {
   private readonly workerId: string;
   private readonly leaseMs: number;
   private readonly retryDelayMs: number;
+  private readonly assertAutoReplyEnabled?: (adminId: string, accountId: string) => Promise<void>;
 
   constructor(
     private readonly store: Store,
@@ -47,6 +57,7 @@ export class ReliableExternalAutoReplySender implements AutoReplySender {
     this.workerId = options.workerId ?? `auto-reply-send:${process.pid}:${randomUUID()}`;
     this.leaseMs = Math.max(5_000, Math.min(options.leaseMs ?? 30_000, 300_000));
     this.retryDelayMs = Math.max(100, Math.min(options.retryDelayMs ?? 1_000, 60_000));
+    this.assertAutoReplyEnabled = options.assertAutoReplyEnabled;
   }
 
   async send(input: AutoReplyOutboxSendInput): Promise<{ outcome: 'simulated' | 'known_success' | 'known_failure' | 'unknown'; externalMessageRef?: string; outboxJobId?: string }> {
@@ -94,9 +105,10 @@ export class ReliableExternalAutoReplySender implements AutoReplySender {
       if (current.status !== 'succeeded') {
         const payload = inputForPayload(current.payload);
         try { await this.assertRecipientAllowed(payload); } catch (error) {
-          if (errorCode(error) === 'SYSTEM_USERS_CONFIG_UNAVAILABLE') continue;
-          if (errorCode(error) !== XIANYU_SYSTEM_USER_IGNORED) throw error;
-          await this.suppressRun({ ...input, reason: XIANYU_SYSTEM_USER_IGNORED });
+          const code = errorCode(error);
+          if (code === 'SYSTEM_USERS_CONFIG_UNAVAILABLE') continue;
+          if (!NON_RETRYABLE_POLICY_CODES.has(code)) throw error;
+          await this.suppressRun({ ...input, reason: code });
           continue;
         }
         if (current.status === 'processing' && !leaseExpired(current)) continue;
@@ -140,11 +152,14 @@ export class ReliableExternalAutoReplySender implements AutoReplySender {
     if (!current || current.accountId !== input.accountId) throw new Error('CONVERSATION_NOT_FOUND');
     assertXianyuSystemUserPoolReady();
     if ([input.recipientRef, input.conversation.buyerRef, current.buyerRef].some(isXianyuSystemUser)) throw new Error(XIANYU_SYSTEM_USER_IGNORED);
+    const roleGate = evaluateSellerAutoReplyRoleGate(current);
+    if (!roleGate.allowed) throw new Error(roleGate.code ?? CONVERSATION_ROLE_UNVERIFIED);
+    if (this.assertAutoReplyEnabled) await this.assertAutoReplyEnabled(input.adminId, input.accountId);
   }
 
   private async handleSendFailure(id: string, error: unknown): Promise<void> {
     const code = errorCode(error), errorDigest = digestJson({ code });
-    if (code === XIANYU_SYSTEM_USER_IGNORED) await this.store.deadLetterAutoReplyOutbox({ id, workerId: this.workerId, errorCode: code, errorDigest });
+    if (NON_RETRYABLE_POLICY_CODES.has(code)) await this.store.deadLetterAutoReplyOutbox({ id, workerId: this.workerId, errorCode: code, errorDigest });
     else await this.store.retryAutoReplyOutbox({ id, workerId: this.workerId, errorCode: code, errorDigest, availableAt: new Date(Date.now() + this.retryDelayMs).toISOString() });
   }
 }

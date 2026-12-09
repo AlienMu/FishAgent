@@ -2,6 +2,7 @@ import type { AutoReplyDecision, AutoReplyOrderContext, AutoReplyProductContext,
 import type { MessageService } from './messages.js';
 import { digestJson } from './security.js';
 import { assertXianyuSystemUserPoolReady, isXianyuSystemUser, XIANYU_SYSTEM_USER_IGNORED } from './xianyu-system-users.js';
+import { CONVERSATION_BUYER_ROLE_IGNORED, CONVERSATION_ROLE_UNVERIFIED, ConversationTradeRoleResolver, evaluateSellerAutoReplyRoleGate, isStoredTradeRoleFresh } from './conversation-trade-role.js';
 import type { AutoReplyRepairCandidateResult, AutoReplyRepairRuntime } from './auto-reply-repair-runtime.js';
 import type { AutoReplyGodViewSink } from './auto-reply-god-view.js';
 import { AutoReplyDeadlineError, createAutoReplyDeadline, withAbort, timeoutProgress, type AutoReplyDeadline } from './auto-reply-timeout.js';
@@ -169,6 +170,7 @@ export interface AutoReplyServiceOptions {
   requireRepairRuntime?: boolean;
   godView?: AutoReplyGodViewSink;
   configProvider?: (adminId: string, accountId: string) => Promise<AutoReplyServiceRuntimeOptions>;
+  tradeRoleResolver?: ConversationTradeRoleResolver;
 }
 
 export interface AutoReplyServiceRuntimeOptions {
@@ -222,6 +224,7 @@ export class AutoReplyService {
   private readonly requireRepairRuntime: boolean;
   private readonly godView?: AutoReplyGodViewSink;
   private readonly configProvider?: (adminId: string, accountId: string) => Promise<AutoReplyServiceRuntimeOptions>;
+  private readonly tradeRoleResolver: ConversationTradeRoleResolver;
   private readonly pendingInitialWindows = new Map<string, PendingInitialWindow>();
   private readonly activeGenerationTasks = new Map<string, ActiveGenerationTask>();
 
@@ -250,20 +253,25 @@ export class AutoReplyService {
     }
     this.godView = options.godView;
     this.configProvider = options.configProvider;
+    this.tradeRoleResolver = options.tradeRoleResolver ?? new ConversationTradeRoleResolver(store);
   }
 
   async processInbound(input: { adminId: string; conversationId: string; inboundMessageId: string; senderName?: string; requestId?: string; traceId?: string; sourceEventId?: string; sourceSequence?: number }): Promise<AutoReplyProcessResult> {
     const traceId = input.traceId ?? `auto-reply:${input.inboundMessageId}`;
     const requestId = input.requestId ?? traceId;
-    const conversation = await this.store.getConversation(input.adminId, input.conversationId);
+    let conversation = await this.store.getConversation(input.adminId, input.conversationId);
     if (!conversation) throw new Error('CONVERSATION_NOT_FOUND');
+    conversation = await this.ensureConversationTradeRole(input.adminId, conversation);
     const inboundMessage = await this.findMessage(input.adminId, input.conversationId, input.inboundMessageId);
     if (!inboundMessage) throw new Error('INBOUND_MESSAGE_NOT_FOUND');
     const inputDigest = digestJson({ inboundMessageId: inboundMessage.id, bodyType: inboundMessage.bodyType, bodyText: inboundMessage.bodyText ?? '' });
     const replay = await this.store.findAutoReplyRunByInboundMessage(input.adminId, inboundMessage.id);
     if (replay) {
-      if (isXianyuSystemUser(conversation.buyerRef)) {
-        await this.sender.suppressRun?.({ adminId: input.adminId, runId: replay.id, reason: XIANYU_SYSTEM_USER_IGNORED });
+      const replayRoleGate = evaluateSellerAutoReplyRoleGate(conversation);
+      if (isXianyuSystemUser(conversation.buyerRef) || !replayRoleGate.allowed) {
+        const reason = isXianyuSystemUser(conversation.buyerRef) ? XIANYU_SYSTEM_USER_IGNORED : (replayRoleGate.code ?? CONVERSATION_ROLE_UNVERIFIED);
+        const riskFlag = isXianyuSystemUser(conversation.buyerRef) ? 'xianyu_system_message' : (replayRoleGate.riskFlag ?? 'conversation_role_unverified');
+        await this.sender.suppressRun?.({ adminId: input.adminId, runId: replay.id, reason });
         const recovered = await this.sender.recoverRun?.({ adminId: input.adminId, runId: replay.id });
         const recoveredOutboundMessageId = recovered?.outboundMessageIds.at(-1);
         if (recoveredOutboundMessageId) {
@@ -271,7 +279,7 @@ export class AutoReplyService {
           return { run: updated ?? replay, inboundMessage, outboundMessage: await this.findMessage(input.adminId, input.conversationId, recoveredOutboundMessageId) };
         }
         // Already persisted sends are history; blocking remaining jobs must not rewrite that fact.
-        const updated = replay.status === 'persisted' ? replay : await this.store.updateAutoReplyRun(replay.id, { status: 'skipped', decision: 'skipped', failureCode: XIANYU_SYSTEM_USER_IGNORED, riskFlags: [...new Set([...replay.riskFlags, 'xianyu_system_message'])] });
+        const updated = replay.status === 'persisted' ? replay : await this.store.updateAutoReplyRun(replay.id, { status: 'skipped', decision: 'skipped', failureCode: reason, riskFlags: [...new Set([...replay.riskFlags, riskFlag])] });
         return { run: updated ?? replay, inboundMessage };
       }
       if (this.sender.recoverRun) {
@@ -361,6 +369,18 @@ export class AutoReplyService {
       assertXianyuSystemUserPoolReady();
       if (isXianyuSystemUser(conversation.buyerRef)) {
         const updated = await updateRun({ status: 'skipped', decision: 'skipped', failureCode: XIANYU_SYSTEM_USER_IGNORED, riskFlags: ['xianyu_system_message'] });
+        return { run: updated ?? run, inboundMessage };
+      }
+      const roleGate = evaluateSellerAutoReplyRoleGate(conversation);
+      if (!roleGate.allowed) {
+        const failureCode = roleGate.code ?? CONVERSATION_ROLE_UNVERIFIED;
+        const riskFlag = roleGate.riskFlag ?? 'conversation_role_unverified';
+        const updated = await updateRun({ status: 'skipped', decision: 'skipped', failureCode, riskFlags: [riskFlag], eventPayload: {
+          input: { kind: 'trade_role_gate', conversationId: conversation.id, tradeRole: conversation.tradeRole, tradeRoleSource: conversation.tradeRoleSource, itemRef: conversation.itemRef, itemSellerRef: conversation.itemSellerRef },
+          output: { decision: 'skipped', reason: failureCode, tradeRole: roleGate.tradeRole },
+          error: { code: failureCode },
+        } });
+        await this.recordAudit(input.adminId, conversation.accountId, run.id, requestId, traceId, { decision: 'skipped', reason: failureCode, tradeRole: conversation.tradeRole, tradeRoleSource: conversation.tradeRoleSource });
         return { run: updated ?? run, inboundMessage };
       }
       const runtime = await this.resolveRuntimeOptions(input.adminId, conversation.accountId);
@@ -773,6 +793,30 @@ export class AutoReplyService {
           const updated = await updateRun({ status: 'skipped', decision: 'skipped', failureCode: XIANYU_SYSTEM_USER_IGNORED, riskFlags: [...classification.riskFlags, 'xianyu_system_message'], outboundMessageId: lastOutboundMessageId });
           return { run: updated ?? run, inboundMessage, classification, context, repair };
         }
+        const sendRoleGate = evaluateSellerAutoReplyRoleGate(currentConversation ?? conversation);
+        if (!sendRoleGate.allowed) {
+          const failureCode = sendRoleGate.code ?? CONVERSATION_ROLE_UNVERIFIED;
+          const riskFlag = sendRoleGate.riskFlag ?? 'conversation_role_unverified';
+          await this.sender.suppressRun?.({ adminId: input.adminId, runId: run.id, reason: failureCode });
+          const updated = await updateRun({ status: 'skipped', decision: 'skipped', failureCode, riskFlags: [...classification.riskFlags, riskFlag], outboundMessageId: lastOutboundMessageId, eventPayload: {
+            input: { kind: 'pre_send_trade_role_gate', segmentIndex: index, segmentCount: segments.length, tradeRole: (currentConversation ?? conversation).tradeRole },
+            output: { decision: 'skipped', reason: failureCode },
+            error: { code: failureCode },
+          } });
+          return { run: updated ?? run, inboundMessage, classification, context, repair };
+        }
+        if (this.configProvider) {
+          const latestRuntime = await this.resolveRuntimeOptions(input.adminId, conversation.accountId);
+          if (!latestRuntime.enabled) {
+            await this.sender.suppressRun?.({ adminId: input.adminId, runId: run.id, reason: 'AUTO_REPLY_DISABLED' });
+            const updated = await updateRun({ status: 'skipped', decision: 'skipped', failureCode: 'AUTO_REPLY_DISABLED', riskFlags: [...classification.riskFlags, 'auto_reply_disabled_before_send'], outboundMessageId: lastOutboundMessageId, eventPayload: {
+              input: { kind: 'pre_send_enabled_gate', segmentIndex: index, segmentCount: segments.length, enabled: false },
+              output: { decision: 'skipped', reason: 'AUTO_REPLY_DISABLED' },
+              error: { code: 'AUTO_REPLY_DISABLED' },
+            } });
+            return { run: updated ?? run, inboundMessage, classification, context, repair };
+          }
+        }
         const sendRequestId = segments.length > 1 ? `${requestId}:segment:${index + 1}` : requestId;
         const sent = await withAbort(this.sender.send({ adminId: input.adminId, accountId: conversation.accountId, requestId: sendRequestId, conversation, recipientRef: conversation.buyerRef, text: segment, mode: runtime.sendMode, traceId, runId: run.id, inboundMessageId: inboundMessage.id, productRef: context.product?.id, riskFlags: classification.riskFlags, segmentIndex: index, segmentCount: segments.length }), deadline.signal, 'send_wait');
         await this.godView?.emit({
@@ -1110,6 +1154,42 @@ export class AutoReplyService {
       const createdAt = Date.parse(message.createdAt);
       return !Number.isFinite(anchorCreatedAt) || !Number.isFinite(createdAt) || createdAt >= anchorCreatedAt;
     });
+  }
+
+  private async ensureConversationTradeRole(adminId: string, conversation: ConversationRecord): Promise<ConversationRecord> {
+    if (isStoredTradeRoleFresh(conversation, conversation.itemRef)) return conversation;
+    const resolved = await this.tradeRoleResolver.resolve({
+      adminId,
+      accountId: conversation.accountId,
+      conversation,
+      peerRef: conversation.buyerRef,
+      itemRef: conversation.itemRef,
+    });
+    if (
+      resolved.tradeRole !== conversation.tradeRole
+      || resolved.tradeRoleSource !== conversation.tradeRoleSource
+      || resolved.tradeRoleItemRef !== conversation.tradeRoleItemRef
+      || resolved.itemSellerRef !== conversation.itemSellerRef
+    ) {
+      const updated = await this.store.updateConversationTradeRole({
+        adminId,
+        conversationId: conversation.id,
+        tradeRole: resolved.tradeRole,
+        tradeRoleSource: resolved.tradeRoleSource,
+        tradeRoleItemRef: resolved.tradeRoleItemRef,
+        itemSellerRef: resolved.itemSellerRef,
+        tradeRoleVerifiedAt: resolved.tradeRoleVerifiedAt,
+      });
+      if (updated) return updated;
+    }
+    return {
+      ...conversation,
+      tradeRole: resolved.tradeRole,
+      tradeRoleSource: resolved.tradeRoleSource,
+      tradeRoleItemRef: resolved.tradeRoleItemRef,
+      itemSellerRef: resolved.itemSellerRef,
+      tradeRoleVerifiedAt: resolved.tradeRoleVerifiedAt,
+    };
   }
 
   private async recordAudit(adminId: string, accountId: string, runId: string, requestId: string, traceId: string, payload: unknown): Promise<void> {
