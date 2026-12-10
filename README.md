@@ -98,22 +98,16 @@
 
 需要 Node.js `>=24.12.0 <25`、npm `>=11.6.0 <12` 和 Docker Compose。真实账号登录与验证需要正式版 Google Chrome。
 
-在仓库根目录执行以下命令，已有的 `.env` 会保留。
-
-```powershell
-if (!(Test-Path .env)) { Copy-Item .env.example .env }
-npm run deps:ci
-```
-
-在 `.env` 中配置长期保存的 `CREDENTIAL_ENCRYPTION_KEY`。已有加密数据的实例需继续使用原密钥。启动 Docker 后运行以下命令。
-
-```powershell
-npm run dev
-```
+| 步骤 | 命令或操作 |
+| --- | --- |
+| 1. 初始化环境文件 | 在仓库根目录运行 PowerShell 命令 `if (!(Test-Path .env)) { Copy-Item .env.example .env }`，已有的 `.env` 会保留。 |
+| 2. 安装依赖 | `npm run deps:ci` |
+| 3. 配置加密密钥 | 在 `.env` 中配置长期保存的 `CREDENTIAL_ENCRYPTION_KEY`。已有加密数据的实例需继续使用原密钥。 |
+| 4. 启动开发服务 | 启动 Docker 后运行 `npm run dev`。 |
 
 开发命令会准备 PostgreSQL、Redis 和 MinIO，执行迁移并启动 API、Worker 和 Web。打开终端输出的 Web 地址，首次访问时初始化管理员，再在「账号管理」绑定闲鱼账号，在「设置」配置模型与自动回复。
 
-默认使用真实闲鱼模式，回复发送模式为 `live`。模拟发送可将 `AUTO_REPLY_SEND_MODE` 设为 `simulate`。停止开发服务可运行 `npm run dev:stop`。
+默认使用真实闲鱼模式，回复发送模式为 `live`。模拟发送可将 `AUTO_REPLY_SEND_MODE` 设为 `simulate`。
 
 ## 部署与文档
 
@@ -125,22 +119,27 @@ npm run dev
 
 ## 常用命令
 
-在仓库根目录运行。
+在仓库根目录运行。首次启动的顺序见[快速开始](#快速开始)。
 
 ### 特色命令
 
-- `npm run knowledge-base:init` 从历史买家会话为已有商品补充知识库，并输出处理、更新、跳过和失败统计。它会写入当前 API 配置指向的数据库，默认遍历所有管理员。可用 `npm run knowledge-base:init -- --admin-id=<ID>` 限定范围。
-- `npm run monitor:auto-reply` 启动本地自动回复实时面板，并在浏览器中打开。开发服务运行时可查看入站消息、模型与工具调用、发送结果及错误，定位回复卡在哪一步。
+| 场景 | 命令 | 用途 |
+| --- | --- | --- |
+| 初始化商品知识库 | `npm run knowledge-base:init` | 从历史买家会话补充已有商品的知识库，输出更新、跳过和失败统计。写入当前 API 配置指向的数据库，默认遍历所有管理员。可通过 `-- --admin-id=<ID>` 限定范围。 |
+| 生成卖家风格提示词 | `npm --workspace apps/api run optimize:seller-style-prompt` | 从历史会话提炼卖家回复风格，生成提示词并用抽样会话评估。各版提示词保存到本地。可用 `-- --account-id <UUID>` 限定账号，或用 `-- --skip-model` 生成本地草稿。 |
+| 实时排查自动回复 | `npm run monitor:auto-reply` | 打开本地实时面板。开发服务运行时可查看入站消息、模型和工具调用、发送结果及错误。 |
+| 预览知识库脱敏 | `npm --workspace apps/api run knowledge-base:redact -- --dry-run` | 预览现有商品知识库的脱敏范围。移除 `--dry-run` 后会写回数据库。 |
 
 ### 开发命令
 
-```powershell
-npm run dev       # 启动本地开发环境
-npm run dev:stop  # 停止本地开发进程
-npm run typecheck
-npm test
-npm run build
-```
+| 命令 | 用途 |
+| --- | --- |
+| `npm run deps:ci` | 停止本地开发进程并按锁文件安装依赖。 |
+| `npm run dev` | 准备依赖服务、执行迁移并启动 Web、API 和 Worker。 |
+| `npm run dev:stop` | 停止本地开发进程。 |
+| `npm run typecheck` | 检查前后端 TypeScript 类型。 |
+| `npm test` | 运行前后端测试。 |
+| `npm run build` | 构建前后端。 |
 
 `apps/web/` 是 React + Vite 前端，`apps/api/` 包含 TypeScript API、Worker 和数据库迁移。项目协作流程见 [AGENTS.md](AGENTS.md)。
 
