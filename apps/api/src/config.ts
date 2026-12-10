@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { resolveAutoReplyAgentConfig, type AutoReplyAgentRuntimeConfig } from './auto-reply-agent-config.js';
+import { resolveAutoReplyMaxMessageAgeSeconds } from './auto-reply-freshness.js';
 import { DEFAULT_PI_PROVIDER, DEFAULT_PI_WIRE_API, type ModelWireApi } from './pi-runtime.js';
 import { resolveProductAutomationLiveConfig, type ProductAutomationExecutionMode } from './product-automation-live-gate.js';
 import { resolveAutoReplyRepairMode, type AutoReplyRepairMode } from './auto-reply-repair-config.js';
@@ -55,6 +56,7 @@ export interface AppConfig {
   objectStorageBucket: string;
   objectStorageRegion: string;
   autoReplySendMode?: AutoReplySendMode;
+  autoReplyMaxMessageAgeSeconds: number;
   buyerAllowlist?: string[];
   /** Product automation external writes remain blocked until all live gates pass. */
   productAutomationExecutionMode: ProductAutomationExecutionMode;
@@ -138,6 +140,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     objectStorageBucket: env.OBJECT_STORAGE_BUCKET?.trim() || 'xianyu-assets',
     objectStorageRegion: env.OBJECT_STORAGE_REGION?.trim() || 'us-east-1',
     autoReplySendMode,
+    autoReplyMaxMessageAgeSeconds: resolveAutoReplyMaxMessageAgeSeconds(env.AUTO_REPLY_MAX_MESSAGE_AGE_SECONDS),
     buyerAllowlist,
     autoReplyRepairMode,
     autoReplyPolicyJson: env.AUTO_REPLY_POLICY_JSON?.trim() || undefined,

@@ -44,6 +44,7 @@ export interface XianyuImMessageEvent {
   itemRef?: string;
   itemTitle?: string;
   itemImageUrl?: string;
+  itemSellerRef?: string;
   direction: 'inbound' | 'outbound';
   bodyType: 'text' | 'image' | 'system';
   bodyText?: string;
@@ -731,6 +732,7 @@ export function parsePushPayloadDetailed(encoded: string, accountId: string, myI
   const itemRef = firstString(itemSources, ['itemId', 'itemID', 'itemRef']) ?? parseQueryParam(reminderUrl, 'itemId');
   const itemTitle = firstString(itemSources, ['itemTitle', 'itemName', 'title']);
   const itemImageUrl = normalizeAssetUrl(firstString(itemSources, ['itemImageUrl', 'itemMainPic', 'itemPic', 'itemCover', 'mainPic', 'itemImage']));
+  const itemSellerRef = normalizeIdentity(firstString(itemSources, ['itemOwnerId', 'itemSellerId', 'sellerUserId', 'sellerId', 'auctionOwnerId']) ?? parseQueryParam(reminderUrl, 'sellerId') ?? parseQueryParam(reminderUrl, 'itemOwnerId'));
   // The gateway can expose two ids for one chat message: a stable `.PNM`
   // message number in the compact envelope and a short-lived internal UUID
   // in extJson. Prefer the stable platform id so history sync and live push
@@ -765,6 +767,7 @@ export function parsePushPayloadDetailed(encoded: string, accountId: string, myI
     ...(itemRef ? { itemRef } : {}),
     ...(itemTitle ? { itemTitle } : {}),
     ...(itemImageUrl ? { itemImageUrl } : {}),
+    ...(itemSellerRef ? { itemSellerRef } : {}),
     direction: matchesSelfIdentity(senderRef, myId) ? 'outbound' : 'inbound',
     bodyType,
     bodyText,
@@ -791,6 +794,8 @@ function parseOperationPushPayload(message: Record<string, unknown>, operation: 
   const itemRef = firstString(itemSources, ['itemId', 'itemID', 'itemRef']) ?? parseQueryParam(optionalString(content.reminderUrl) ?? optionalString(operation.reminderUrl), 'itemId');
   const itemTitle = firstString(itemSources, ['itemTitle', 'itemName', 'title']);
   const itemImageUrl = normalizeAssetUrl(firstString(itemSources, ['itemImageUrl', 'itemMainPic', 'itemPic', 'itemCover', 'mainPic', 'itemImage']));
+  const opReminderUrl = optionalString(content.reminderUrl) ?? optionalString(operation.reminderUrl);
+  const itemSellerRef = normalizeIdentity(firstString(itemSources, ['itemOwnerId', 'itemSellerId', 'sellerUserId', 'sellerId', 'auctionOwnerId']) ?? parseQueryParam(opReminderUrl, 'sellerId') ?? parseQueryParam(opReminderUrl, 'itemOwnerId'));
   const contentType = numericValue(content.contentType ?? operation.contentType);
   if (contentType === 8) return { quarantine: { reasonCode: 'PUSH_SYSTEM_CONTENT_IGNORED', receivedAt } };
 
@@ -878,6 +883,7 @@ function parseOperationPushPayload(message: Record<string, unknown>, operation: 
     ...(itemRef ? { itemRef } : {}),
     ...(itemTitle ? { itemTitle } : {}),
     ...(itemImageUrl ? { itemImageUrl } : {}),
+    ...(itemSellerRef ? { itemSellerRef } : {}),
     direction: matchesSelfIdentity(senderRef, myId) ? 'outbound' : 'inbound',
     bodyType,
     bodyText: decoded.text,
