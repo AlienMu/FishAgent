@@ -26,7 +26,8 @@
   <a href="#快速开始">快速开始</a> &nbsp;·&nbsp;
   <a href="#命令速查">命令速查</a> &nbsp;·&nbsp;
   <a href="#部署与文档">部署与文档</a> &nbsp;·&nbsp;
-  <a href="#star-趋势">Star 趋势</a>
+  <a href="#star-趋势">Star 趋势</a> &nbsp;·&nbsp;
+  <a href="#贡献者">贡献者</a>
 </p>
 
 <br />
@@ -331,6 +332,34 @@ FishAgent/
 <p><sub>图表由 Star History 根据 GitHub Star 历史自动生成，显示可能受缓存影响。</sub></p>
 
 </div>
+
+---
+
+## 贡献者
+
+感谢每一位为 FishAgent 贡献代码、文档、问题反馈与改进建议的开发者。
+
+<table>
+  <tr>
+    <td align="center" width="180">
+      <a href="https://github.com/chemmhi">
+        <img src="https://avatars.githubusercontent.com/u/77039520?v=4&s=128" width="64" height="64" alt="chemmhi" /><br />
+        <strong>陈陈 (@chemmhi)</strong>
+      </a><br />
+      <sub>项目作者 · 维护者</sub>
+    </td>
+    <td align="center" width="180">
+      <a href="https://github.com/humandhdx">
+        <img src="https://avatars.githubusercontent.com/u/93463449?v=4&s=128" width="64" height="64" alt="humandhdx" /><br />
+        <strong>@humandhdx</strong>
+      </a><br />
+      <sub><a href="https://github.com/chemmhi/FishAgent/pull/10">买卖角色识别与门禁 (#10)</a></sub>
+    </td>
+  </tr>
+</table>
+
+> [!NOTE]
+> **欢迎参与贡献**：欢迎通过 [Pull Request](https://github.com/chemmhi/FishAgent/pulls) 或 [Issue](https://github.com/chemmhi/FishAgent/issues) 提交功能改进、缺陷修复与文档完善。提交前请确认本地 Git `user.email` 已绑定至你的 GitHub 账号，并遵循 [项目协作与工程规则](AGENTS.md)。
 
 ---
 
