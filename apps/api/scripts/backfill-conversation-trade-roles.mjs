@@ -6,7 +6,9 @@ const args = process.argv.slice(2);
 const accountFilter = readArg('--account-id');
 const forceAll = args.includes('--all');
 const dryRun = args.includes('--dry-run');
-const delayMs = Math.max(0, Number(readArg('--delay-ms') ?? 120) || 120);
+const rawDelayMs = readArg('--delay-ms');
+const parsedDelayMs = rawDelayMs === undefined ? 120 : Number(rawDelayMs);
+const delayMs = Number.isFinite(parsedDelayMs) ? Math.max(0, parsedDelayMs) : 120;
 const limit = Number(readArg('--limit') ?? 0) || 0;
 
 if (!process.env.DATABASE_URL) {
@@ -30,6 +32,7 @@ try {
     FROM accounts.accounts a
     WHERE a.platform = 'xianyu'
       AND a.status <> 'disabled'
+      AND a.deletion_started_at IS NULL
       AND ($1::uuid IS NULL OR a.id = $1::uuid)
     ORDER BY a.created_at ASC
   `, [accountFilter || null]);

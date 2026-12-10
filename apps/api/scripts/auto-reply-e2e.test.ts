@@ -218,7 +218,7 @@ test('buyer acknowledgement after the latest AI reply is skipped without generat
       direction: 'inbound',
       bodyType: 'text',
       bodyText: '什么时候发货？',
-      occurredAt: '2026-10-05T01:00:00.000Z',
+      occurredAt: new Date(Date.now() - 2_000).toISOString(),
     });
     assert.equal(first.autoReply?.run.status, 'persisted');
 
@@ -231,7 +231,7 @@ test('buyer acknowledgement after the latest AI reply is skipped without generat
       direction: 'inbound',
       bodyType: 'text',
       bodyText: 'OK',
-      occurredAt: '2026-10-05T01:00:01.000Z',
+      occurredAt: new Date().toISOString(),
     });
 
     assert.equal(acknowledgement.autoReply?.run.status, 'skipped');
@@ -261,13 +261,13 @@ test('acknowledgement is not suppressed when a newer buyer message follows the a
 
     const first = await runtime.xianyuIm.handleExternalEvent(adminId, {
       accountId: account.id, externalConversationRef: conversation.externalConversationRef!, externalMessageRef: 'ack-follow-up-question.PNM',
-      senderRef: conversation.buyerRef, senderName: conversation.buyerDisplayName, direction: 'inbound', bodyType: 'text', bodyText: 'What is the delivery time?', occurredAt: '2026-10-05T01:00:00.000Z',
+      senderRef: conversation.buyerRef, senderName: conversation.buyerDisplayName, direction: 'inbound', bodyType: 'text', bodyText: 'What is the delivery time?', occurredAt: new Date(Date.now() - 2_000).toISOString(),
     });
     assert.equal(first.autoReply?.run.status, 'persisted');
 
     const followUp = await runtime.xianyuIm.handleExternalEvent(adminId, {
       accountId: account.id, externalConversationRef: conversation.externalConversationRef!, externalMessageRef: 'ack-follow-up-new-question.PNM',
-      senderRef: conversation.buyerRef, senderName: conversation.buyerDisplayName, direction: 'inbound', bodyType: 'text', bodyText: 'OK, and can I change the address?', occurredAt: '2026-10-05T01:00:01.000Z',
+      senderRef: conversation.buyerRef, senderName: conversation.buyerDisplayName, direction: 'inbound', bodyType: 'text', bodyText: 'OK, and can I change the address?', occurredAt: new Date().toISOString(),
     });
 
     assert.notEqual(followUp.autoReply?.run.failureCode, 'AUTO_REPLY_ACKNOWLEDGEMENT_AFTER_AGENT_REPLY');

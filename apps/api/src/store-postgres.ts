@@ -1622,6 +1622,7 @@ export class PostgresStore implements Store {
     const result = await this.pool.query(`select c.id,c.item_ref,c.item_title
       from messages.conversations c
       where c.account_id=$2 and c.buyer_ref=$3
+        and c.trade_role <> 'buyer'
         and exists (select 1 from auth.account_scopes scope where scope.account_id=c.account_id and scope.admin_id=$1 and scope.status='active' and (scope.expires_at is null or scope.expires_at>now()))
       order by coalesce(c.last_message_at,c.updated_at) desc, c.id desc limit $4`, [adminId, query.accountId, query.buyerRef, limit]);
     return { items: result.rows.map((row) => this.toAutoReplyConversation(row)) };
@@ -1661,27 +1662,27 @@ export class PostgresStore implements Store {
         item_image_url=case when excluded.item_ref is not null and messages.conversations.item_ref is not null and excluded.item_ref <> messages.conversations.item_ref then excluded.item_image_url else coalesce(excluded.item_image_url,messages.conversations.item_image_url) end,
         trade_role=case
           when $18::boolean then excluded.trade_role
-          when excluded.item_ref is not null and messages.conversations.item_ref is not null and excluded.item_ref <> messages.conversations.item_ref then 'unknown'
+          when excluded.item_ref is not null and (excluded.item_ref is distinct from messages.conversations.item_ref or (messages.conversations.trade_role_item_ref is not null and excluded.item_ref <> messages.conversations.trade_role_item_ref)) then 'unknown'
           else messages.conversations.trade_role
         end,
         trade_role_source=case
           when $18::boolean then excluded.trade_role_source
-          when excluded.item_ref is not null and messages.conversations.item_ref is not null and excluded.item_ref <> messages.conversations.item_ref then 'unresolved'
+          when excluded.item_ref is not null and (excluded.item_ref is distinct from messages.conversations.item_ref or (messages.conversations.trade_role_item_ref is not null and excluded.item_ref <> messages.conversations.trade_role_item_ref)) then 'unresolved'
           else messages.conversations.trade_role_source
         end,
         trade_role_item_ref=case
           when $18::boolean then excluded.trade_role_item_ref
-          when excluded.item_ref is not null and messages.conversations.item_ref is not null and excluded.item_ref <> messages.conversations.item_ref then null
+          when excluded.item_ref is not null and (excluded.item_ref is distinct from messages.conversations.item_ref or (messages.conversations.trade_role_item_ref is not null and excluded.item_ref <> messages.conversations.trade_role_item_ref)) then null
           else messages.conversations.trade_role_item_ref
         end,
         item_seller_ref=case
           when $18::boolean then excluded.item_seller_ref
-          when excluded.item_ref is not null and messages.conversations.item_ref is not null and excluded.item_ref <> messages.conversations.item_ref then null
+          when excluded.item_ref is not null and (excluded.item_ref is distinct from messages.conversations.item_ref or (messages.conversations.trade_role_item_ref is not null and excluded.item_ref <> messages.conversations.trade_role_item_ref)) then null
           else messages.conversations.item_seller_ref
         end,
         trade_role_verified_at=case
           when $18::boolean then excluded.trade_role_verified_at
-          when excluded.item_ref is not null and messages.conversations.item_ref is not null and excluded.item_ref <> messages.conversations.item_ref then null
+          when excluded.item_ref is not null and (excluded.item_ref is distinct from messages.conversations.item_ref or (messages.conversations.trade_role_item_ref is not null and excluded.item_ref <> messages.conversations.trade_role_item_ref)) then null
           else messages.conversations.trade_role_verified_at
         end,
         unread_count=coalesce(excluded.unread_count,messages.conversations.unread_count),
@@ -1705,8 +1706,7 @@ export class PostgresStore implements Store {
           trade_role_item_ref=$5,
           item_seller_ref=$6,
           trade_role_verified_at=coalesce($7::timestamptz, now()),
-          version=c.version+1,
-          updated_at=now()
+          version=c.version+1
       where c.id=$1
         and exists (select 1 from auth.account_scopes scope where scope.account_id=c.account_id and scope.admin_id=$2 and scope.status='active' and (scope.expires_at is null or scope.expires_at>now()))
       returning c.*`, [

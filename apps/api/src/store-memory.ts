@@ -1204,7 +1204,7 @@ export class MemoryStore implements Store {
     if (!scopedAccountIds.has(query.accountId)) return { items: [] };
     const limit = Math.min(50, Math.max(1, query.limit ?? 20));
     const items = [...this.conversations.values()]
-      .filter((conversation) => conversation.accountId === query.accountId && conversation.buyerRef === query.buyerRef)
+      .filter((conversation) => conversation.accountId === query.accountId && conversation.buyerRef === query.buyerRef && conversation.tradeRole !== 'buyer')
       .sort((left, right) => conversationSortKey(right).localeCompare(conversationSortKey(left)) || right.id.localeCompare(left.id))
       .slice(0, limit);
     return { items: items.map(toAutoReplyConversationContext) };
@@ -1236,6 +1236,13 @@ export class MemoryStore implements Store {
     if (existing) {
       const current = this.conversations.get(existing.id)!;
       const itemChanged = Boolean(input.itemRef && current.itemRef && input.itemRef !== current.itemRef);
+      const roleItemInvalidated = Boolean(
+        input.itemRef
+        && (
+          input.itemRef !== current.itemRef
+          || (current.tradeRoleItemRef && input.itemRef !== current.tradeRoleItemRef)
+        ),
+      );
       current.buyerRef = input.buyerRef || current.buyerRef;
       current.buyerDisplayName = input.buyerDisplayName ?? current.buyerDisplayName;
       current.buyerAvatarUrl = input.buyerAvatarUrl ?? current.buyerAvatarUrl;
@@ -1248,7 +1255,7 @@ export class MemoryStore implements Store {
         current.tradeRoleItemRef = input.tradeRoleItemRef;
         current.itemSellerRef = input.itemSellerRef;
         current.tradeRoleVerifiedAt = input.tradeRoleVerifiedAt;
-      } else if (itemChanged) {
+      } else if (roleItemInvalidated) {
         current.tradeRole = 'unknown';
         current.tradeRoleSource = 'unresolved';
         current.tradeRoleItemRef = undefined;
@@ -1299,7 +1306,6 @@ export class MemoryStore implements Store {
     current.itemSellerRef = input.itemSellerRef;
     current.tradeRoleVerifiedAt = input.tradeRoleVerifiedAt ?? new Date().toISOString();
     current.version += 1;
-    current.updatedAt = new Date().toISOString();
     return { ...current };
   }
 
@@ -1329,7 +1335,7 @@ export class MemoryStore implements Store {
     const product = await this.getProduct(adminId, productId);
     if (!product) return [];
     const refs = new Set([product.id, product.externalProductRef].filter((value): value is string => Boolean(value?.trim())));
-    const conversations = [...this.conversations.values()].filter((conversation) => conversation.accountId === product.accountId && (refs.has(conversation.itemRef ?? '') || [...this.messages.values()].some((message) => message.conversationId === conversation.id && refs.has(message.productRef ?? ''))));
+    const conversations = [...this.conversations.values()].filter((conversation) => conversation.accountId === product.accountId && conversation.tradeRole !== 'buyer' && (refs.has(conversation.itemRef ?? '') || [...this.messages.values()].some((message) => message.conversationId === conversation.id && refs.has(message.productRef ?? ''))));
     return conversations.flatMap((conversation) => [...this.messages.values()]
       .filter((message) => message.conversationId === conversation.id)
       .sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id))

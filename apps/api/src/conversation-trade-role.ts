@@ -184,12 +184,26 @@ export class ConversationTradeRoleResolver {
     }
   }
 
+  needsRemoteLookup(accountId: string, itemRef?: string): boolean {
+    if (!this.itemLookup) return false;
+    const normalized = normalizeTradeIdentity(itemRef);
+    if (!normalized || !isNumericItemId(normalized)) return false;
+    return !this.readCache(accountId, normalized);
+  }
+
   async resolve(input: ResolveTradeRoleInput): Promise<TradeRoleResolution> {
     const verifiedAt = new Date(this.now()).toISOString();
     const effectiveItemRef = normalizeTradeIdentity(input.itemRef ?? input.conversation?.itemRef);
     const peerRef = normalizeTradeIdentity(input.peerRef ?? input.conversation?.buyerRef);
+    const explicitSeller = normalizeTradeIdentity(input.explicitItemSellerRef);
+    const storedItemSeller = normalizeTradeIdentity(input.conversation?.itemSellerRef);
+    const hasExplicitSellerCheck = Boolean(
+      explicitSeller
+      && input.conversation
+      && (!storedItemSeller || storedItemSeller !== explicitSeller),
+    );
 
-    if (!input.forceRefresh && isStoredTradeRoleFresh(input.conversation, effectiveItemRef)) {
+    if (!input.forceRefresh && !hasExplicitSellerCheck && isStoredTradeRoleFresh(input.conversation, effectiveItemRef)) {
       return {
         tradeRole: input.conversation!.tradeRole,
         tradeRoleSource: input.conversation!.tradeRoleSource ?? 'unresolved',
@@ -213,7 +227,6 @@ export class ConversationTradeRoleResolver {
     const votes: Array<{ role: 'seller' | 'buyer'; source: ConversationTradeRoleSource; sellerRef?: string }> = [];
 
     // 1. Explicit unambiguous item seller/owner from IM payload
-    const explicitSeller = normalizeTradeIdentity(input.explicitItemSellerRef);
     if (explicitSeller) {
       votes.push({
         role: matchesTradeIdentity(explicitSeller, selfUserIds) ? 'seller' : 'buyer',
@@ -273,11 +286,14 @@ export class ConversationTradeRoleResolver {
     // 4. Remote/cached Xianyu item detail (mtop.taobao.idle.pc.detail)
     //    Also verify when local evidence exists ONLY if allowRemoteLookup is true and we don't already have an authoritative sellerId,
     //    OR when no local votes exist yet.
+    let remoteLookupSkipped = false;
     if (effectiveItemRef && isNumericItemId(effectiveItemRef)) {
       const cached = this.readCache(input.accountId, effectiveItemRef);
       let detailResult: { sellerId?: string; notFound?: boolean } | undefined = cached;
       if (!detailResult && input.allowRemoteLookup !== false && this.itemLookup) {
         detailResult = await this.lookupItemSellerCached(input.adminId, input.accountId, effectiveItemRef);
+      } else if (!detailResult && input.allowRemoteLookup === false && this.itemLookup) {
+        remoteLookupSkipped = true;
       }
       const detailSeller = normalizeTradeIdentity(detailResult?.sellerId);
       if (detailSeller) {
@@ -287,6 +303,22 @@ export class ConversationTradeRoleResolver {
           sellerRef: detailSeller,
         });
       }
+    }
+
+    // Never overturn an existing conflict verdict for the same item when remote
+    // verification was skipped (e.g. listConversations remote lookup budget exhausted).
+    if (
+      remoteLookupSkipped
+      && input.conversation?.tradeRoleSource === 'conflict'
+      && normalizeTradeIdentity(input.conversation.tradeRoleItemRef) === effectiveItemRef
+    ) {
+      return {
+        tradeRole: 'unknown',
+        tradeRoleSource: 'conflict',
+        ...(effectiveItemRef ? { tradeRoleItemRef: effectiveItemRef } : {}),
+        ...(input.conversation.itemSellerRef ? { itemSellerRef: input.conversation.itemSellerRef } : {}),
+        tradeRoleVerifiedAt: input.conversation.tradeRoleVerifiedAt ?? verifiedAt,
+      };
     }
 
     if (votes.length === 0) {

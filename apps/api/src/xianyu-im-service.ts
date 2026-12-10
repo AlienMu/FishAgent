@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { assertXianyuSystemUserPoolReady, isXianyuSystemUser, XIANYU_SYSTEM_USER_IGNORED } from './xianyu-system-users.js';
+import { DEFAULT_AUTO_REPLY_MAX_MESSAGE_AGE_MS, evaluateInboundMessageRecency, HISTORICAL_MESSAGE_IGNORED } from './auto-reply-freshness.js';
 import { CONVERSATION_BUYER_ROLE_IGNORED, CONVERSATION_ROLE_UNVERIFIED, ConversationTradeRoleResolver, evaluateSellerAutoReplyRoleGate, isStoredTradeRoleFresh, normalizeTradeIdentity, type TradeRoleResolution } from './conversation-trade-role.js';
 import type { AccountRecord, AccountVerificationRisk, ConversationRecord, CredentialRecord, InboundInboxRecord, Store } from './domain.js';
 import { ServiceError } from './services.js';
@@ -62,6 +63,7 @@ export class XianyuImService {
   private readonly deletedAccounts = new Set<string>();
   private readonly identityCache = new Map<string, { buyerDisplayName?: string; buyerAvatarUrl?: string }>();
   private readonly tradeRoleResolver: ConversationTradeRoleResolver;
+  private readonly maxAutoReplyMessageAgeMs: number;
   private readonly inboundInboxWorker: InboundInboxWorker;
   private inboundInboxWakeInFlight?: Promise<void>;
   private inboundInboxWakeRequested = false;
@@ -78,7 +80,9 @@ export class XianyuImService {
     private readonly ownerClient?: XianyuImOwnerClient,
     private readonly imClientFactory: (options: XianyuImClientOptions) => XianyuImClient = options => new XianyuImClient(options),
     tradeRoleResolver?: ConversationTradeRoleResolver,
+    maxAutoReplyMessageAgeMs = DEFAULT_AUTO_REPLY_MAX_MESSAGE_AGE_MS,
   ) {
+    this.maxAutoReplyMessageAgeMs = maxAutoReplyMessageAgeMs > 0 ? maxAutoReplyMessageAgeMs : DEFAULT_AUTO_REPLY_MAX_MESSAGE_AGE_MS;
     this.tradeRoleResolver = tradeRoleResolver ?? new ConversationTradeRoleResolver(
       store,
       typeof mtop.fetchItemDetailForRoleLookup === 'function'
@@ -123,17 +127,19 @@ export class XianyuImService {
       for (const parsed of parsedItems) {
         const merged = enrichedByRef.get(parsed.externalConversationRef) ?? parsed;
         const existing = await this.store.findConversationByExternalRef(adminId, accountId, merged.externalConversationRef);
-        const allowRemote = remoteRoleLookupsRemaining > 0
-          && Boolean(merged.itemRef)
-          && !isStoredTradeRoleFresh(existing, merged.itemRef);
-        if (allowRemote) remoteRoleLookupsRemaining -= 1;
+        const effectiveItemRef = merged.itemRef ?? existing?.itemRef;
+        const needsResolution = !isStoredTradeRoleFresh(existing, effectiveItemRef)
+          || Boolean(merged.itemSellerRef && normalizeTradeIdentity(merged.itemSellerRef) !== normalizeTradeIdentity(existing?.itemSellerRef));
+        const willCallRemote = needsResolution && this.tradeRoleResolver.needsRemoteLookup(accountId, effectiveItemRef);
+        const allowRemote = !willCallRemote || remoteRoleLookupsRemaining > 0;
+        if (willCallRemote && allowRemote) remoteRoleLookupsRemaining -= 1;
         const resolvedRole = await this.tradeRoleResolver.resolve({
           adminId,
           accountId,
           account,
           conversation: existing,
           peerRef: merged.buyerRef,
-          itemRef: merged.itemRef,
+          itemRef: effectiveItemRef,
           explicitItemSellerRef: merged.itemSellerRef,
           extraSelfUserIds: client.selfUserIds,
           allowRemoteLookup: allowRemote,
@@ -234,10 +240,13 @@ export class XianyuImService {
   private async sendExternalTextLocked(adminId: string, accountId: string, conversationId: string, text: string, requestId: string, traceId: string, autoReply = false): Promise<{ externalMessageRef?: string }> {
     const normalizedText = text.trim();
     if (!normalizedText) throw new ServiceError(422, 'VALIDATION_FAILED', 'text is required');
-    const conversation = await prepareImSend(() => this.getConversation(adminId, accountId, conversationId));
+    let conversation = await prepareImSend(() => this.getConversation(adminId, accountId, conversationId));
     const externalRef = conversation.externalConversationRef;
     if (!externalRef) throw new XianyuImSendNotStartedError(new ServiceError(409, 'EXTERNAL_CONVERSATION_MISSING', 'conversation is not linked to xianyu'));
     let client = await prepareImSend(() => this.ensureClient(adminId, accountId));
+    if (autoReply) {
+      conversation = await prepareImSend(() => this.getConversation(adminId, accountId, conversationId));
+    }
     const beforeSend = autoReply ? () => {
       try { assertXianyuSystemUserPoolReady(); } catch { throw new ServiceError(503, 'SYSTEM_USERS_CONFIG_UNAVAILABLE', 'System user configuration unavailable'); }
       if (isXianyuSystemUser(conversation.buyerRef)) throw new ServiceError(409, XIANYU_SYSTEM_USER_IGNORED, 'AI replies to system users are disabled');
@@ -268,6 +277,9 @@ export class XianyuImService {
       // Refresh once inside bootstrap: a cached token can survive a rejected
       // send, but a second token request can immediately issue another challenge.
       client = await this.ensureClient(adminId, accountId, { forceCredentialRefresh: isValidationTextSendError(error) });
+      if (autoReply) {
+        conversation = await this.getConversation(adminId, accountId, conversationId);
+      }
       sent = await this.withAccountFailure(adminId, accountId, () => { beforeSend?.(); return client.sendText(externalRef, conversation.buyerRef, normalizedText, requestId, beforeSend); });
     }
     if (!sent.externalMessageRef) {
@@ -574,16 +586,30 @@ export class XianyuImService {
       let activeConversation = await this.resolveAndPersistConversationTradeRole(adminId, accountId, conversation, {
         extraSelfUserIds: client.selfUserIds,
       });
-      const local = await this.store.listMessages(adminId, conversation.id, { limit: 1 });
+      const local = await this.store.listMessages(adminId, conversation.id, { limit: 20 });
       const latestLocalCreatedAt = local.items[local.items.length - 1]?.createdAt;
+      let latestOutboundAt = local.items
+        .filter((message) => message.direction === 'outbound')
+        .map((message) => message.createdAt)
+        .sort()
+        .at(-1);
+      const latestKnownAt = [latestLocalCreatedAt, activeConversation.lastMessageAt].filter((value): value is string => Boolean(value)).sort().at(-1);
       const page = await this.withAccountFailure(adminId, accountId, () => client.listMessages(conversation.externalConversationRef!, undefined, messageLimit), 'im_read');
       const models = Array.isArray(page.userMessageModels) ? page.userMessageModels : [];
+      const recoveryCandidates: Array<{
+        parsed: NonNullable<ReturnType<typeof normalizeHistoryMessage>>;
+        classified: { bodyType: 'text' | 'image' | 'system'; riskFlags?: string[] };
+        inboundMessageId: string;
+        conversationSnapshot: ConversationRecord;
+      }> = [];
       for (const item of [...models].reverse()) {
         const parsed = normalizeHistoryMessage(item, client.selfUserIds);
         if (!parsed) continue;
-        if (parsed.itemRef && parsed.itemRef !== activeConversation.tradeRoleItemRef) {
+        const isCurrentOrNewer = !latestKnownAt || parsed.createdAt >= latestKnownAt;
+        if (isCurrentOrNewer && ((parsed.itemRef && (parsed.itemRef !== activeConversation.itemRef || parsed.itemRef !== activeConversation.tradeRoleItemRef)) || parsed.itemSellerRef)) {
           activeConversation = await this.resolveAndPersistConversationTradeRole(adminId, accountId, activeConversation, {
             itemRef: parsed.itemRef,
+            explicitItemSellerRef: parsed.itemSellerRef,
             extraSelfUserIds: client.selfUserIds,
           });
         }
@@ -604,22 +630,58 @@ export class XianyuImService {
           traceId: `xianyu:recovery:${parsed.externalMessageRef}`,
         });
         if (importedMessage.created) imported += 1;
-        if (activeConversation.tradeRole !== 'buyer' && parsed.direction === 'inbound' && parsed.platformSystemMessage && parseXianyuSystemMessageKind(parsed.bodyText) === 'paid_waiting_shipment' && this.refreshOrdersForTrustedOrderEvent) {
-          await this.refreshOrdersForTrustedOrderEvent({ adminId, accountId, event: {
-            accountId, externalConversationRef: conversation.externalConversationRef, externalMessageRef: parsed.externalMessageRef,
-            senderRef: parsed.senderRef ?? conversation.buyerRef, itemRef: parsed.itemRef ?? conversation.itemRef,
-            direction: 'inbound', bodyType: 'system', bodyText: parsed.bodyText, platformSystemMessage: true,
-            occurredAt: parsed.createdAt, raw: record(item),
-          } });
+        if (parsed.direction === 'outbound' && (!latestOutboundAt || parsed.createdAt > latestOutboundAt)) {
+          latestOutboundAt = parsed.createdAt;
+        }
+        if (parsed.direction === 'inbound' && parsed.platformSystemMessage && parseXianyuSystemMessageKind(parsed.bodyText) === 'paid_waiting_shipment' && this.refreshOrdersForTrustedOrderEvent) {
+          const paidEventRole = !isCurrentOrNewer && parsed.itemRef && parsed.itemRef !== activeConversation.tradeRoleItemRef
+            ? (await this.tradeRoleResolver.resolve({
+                adminId,
+                accountId,
+                conversation: activeConversation,
+                peerRef: activeConversation.buyerRef,
+                itemRef: parsed.itemRef,
+                explicitItemSellerRef: parsed.itemSellerRef,
+                extraSelfUserIds: client.selfUserIds,
+              })).tradeRole
+            : activeConversation.tradeRole;
+          if (paidEventRole !== 'buyer') {
+            await this.refreshOrdersForTrustedOrderEvent({ adminId, accountId, event: {
+              accountId, externalConversationRef: conversation.externalConversationRef, externalMessageRef: parsed.externalMessageRef,
+              senderRef: parsed.senderRef ?? conversation.buyerRef, itemRef: parsed.itemRef ?? conversation.itemRef,
+              direction: 'inbound', bodyType: 'system', bodyText: parsed.bodyText, platformSystemMessage: true,
+              occurredAt: parsed.createdAt, raw: record(item),
+            } });
+          }
         }
         if (!this.autoReply || parsed.direction !== 'inbound' || !['text', 'image'].includes(classified.bodyType)) continue;
-        if (!evaluateSellerAutoReplyRoleGate(activeConversation, parsed.itemRef ?? activeConversation.itemRef).allowed) continue;
+        recoveryCandidates.push({
+          parsed,
+          classified,
+          inboundMessageId: importedMessage.message.messageId,
+          conversationSnapshot: activeConversation,
+        });
+      }
+      const recoveryNowMs = Date.now();
+      for (const candidate of recoveryCandidates) {
+        const { parsed, inboundMessageId, conversationSnapshot } = candidate;
+        if (!evaluateSellerAutoReplyRoleGate(conversationSnapshot, parsed.itemRef ?? conversationSnapshot.itemRef).allowed) continue;
         if (latestLocalCreatedAt && parsed.createdAt < latestLocalCreatedAt) continue;
+        // Skip historical messages or messages without a trusted platform
+        // timestamp, as well as buyer messages already followed by an outbound reply.
+        if (!evaluateInboundMessageRecency({
+          timestamp: parsed.createdAt,
+          riskFlags: parsed.riskFlags,
+          maxAgeMs: this.maxAutoReplyMessageAgeMs,
+          nowMs: recoveryNowMs,
+          requireTrustedTimestamp: true,
+        }).recent) continue;
+        if (latestOutboundAt && parsed.createdAt <= latestOutboundAt) continue;
         const inbox = await this.store.enqueueInboundInbox({
           adminId,
           accountId,
           conversationId: conversation.id,
-          inboundMessageId: importedMessage.message.messageId,
+          inboundMessageId,
           externalConversationRef: conversation.externalConversationRef,
           externalMessageRef: parsed.externalMessageRef,
           sourceEventId: `history:${parsed.externalMessageRef}`,
@@ -1073,6 +1135,7 @@ export class XianyuImService {
         || normalizedCode === 'SYSTEM_USERS_CONFIG_UNAVAILABLE'
         || normalizedCode === CONVERSATION_BUYER_ROLE_IGNORED
         || normalizedCode === CONVERSATION_ROLE_UNVERIFIED
+        || normalizedCode === HISTORICAL_MESSAGE_IGNORED
         || normalizedCode === 'AUTO_REPLY_DISABLED'
       ) return;
       const classification = classifyXianyuFailure({ errorCode: normalizedCode });
@@ -1282,6 +1345,25 @@ export class XianyuImService {
         itemSellerRef: preResolvedRole.itemSellerRef,
         tradeRoleVerifiedAt: preResolvedRole.tradeRoleVerifiedAt,
       });
+    } else if (conversation && effectiveEvent.direction === 'outbound' && hasOutboundItemMetadataPatch(conversation, effectiveEvent)) {
+      // An outbound message can initiate a buying inquiry on a different item
+      // inside an existing thread with the same peer. Keep conversation.itemRef
+      // synchronized with tradeRoleItemRef without overwriting peer identity
+      // with our own outbound senderRef/senderName.
+      conversation = await this.store.upsertExternalConversation({
+        adminId,
+        accountId: effectiveEvent.accountId,
+        externalConversationRef: effectiveEvent.externalConversationRef,
+        buyerRef: conversation.buyerRef,
+        itemRef: effectiveEvent.itemRef,
+        itemTitle: effectiveEvent.itemTitle,
+        itemImageUrl: effectiveEvent.itemImageUrl,
+        tradeRole: preResolvedRole.tradeRole,
+        tradeRoleSource: preResolvedRole.tradeRoleSource,
+        tradeRoleItemRef: preResolvedRole.tradeRoleItemRef,
+        itemSellerRef: preResolvedRole.itemSellerRef,
+        tradeRoleVerifiedAt: preResolvedRole.tradeRoleVerifiedAt,
+      });
     } else if (conversation && needsTradeRolePersist(conversation, preResolvedRole)) {
       conversation = (await this.store.updateConversationTradeRole({
         adminId,
@@ -1312,8 +1394,16 @@ export class XianyuImService {
     const automation = this.productAutomation && conversation.tradeRole !== 'buyer' ? await this.productAutomation.onImEvent(adminId, effectiveEvent) : undefined;
     if (effectiveEvent.direction !== 'inbound' || !['text', 'image'].includes(effectiveEvent.bodyType) || !this.autoReply) return { created: imported.created, ...(automation ? { automation } : {}) };
     // Never enqueue or trigger seller auto-reply when the current account is
-    // confirmed to be the buyer in this conversation.
+    // confirmed to be the buyer in this conversation, or when the inbound
+    // message is historical rather than recently generated.
     if (conversation.tradeRole === 'buyer') {
+      return { created: imported.created, ...(automation ? { automation } : {}) };
+    }
+    if (!evaluateInboundMessageRecency({
+      timestamp: effectiveEvent.occurredAt,
+      riskFlags: effectiveEvent.riskFlags,
+      maxAgeMs: this.maxAutoReplyMessageAgeMs,
+    }).recent) {
       return { created: imported.created, ...(automation ? { automation } : {}) };
     }
     if (options.deferAutoReply) {
@@ -1350,6 +1440,21 @@ export class XianyuImService {
       extraSelfUserIds: options.extraSelfUserIds,
       allowRemoteLookup: options.allowRemoteLookup,
     });
+    const itemRefChanged = Boolean(options.itemRef && options.itemRef !== conversation.itemRef && conversation.externalConversationRef);
+    if (itemRefChanged) {
+      return this.store.upsertExternalConversation({
+        adminId,
+        accountId,
+        externalConversationRef: conversation.externalConversationRef!,
+        buyerRef: conversation.buyerRef,
+        itemRef: options.itemRef,
+        tradeRole: resolved.tradeRole,
+        tradeRoleSource: resolved.tradeRoleSource,
+        tradeRoleItemRef: resolved.tradeRoleItemRef,
+        itemSellerRef: resolved.itemSellerRef,
+        tradeRoleVerifiedAt: resolved.tradeRoleVerifiedAt,
+      });
+    }
     if (needsTradeRolePersist(conversation, resolved)) {
       const updated = await this.store.updateConversationTradeRole({
         adminId,
@@ -1438,6 +1543,12 @@ function hasConversationMetadataPatch(conversation: ConversationRecord, event: X
     || (!conversation.itemImageUrl && Boolean(event.itemImageUrl));
 }
 
+function hasOutboundItemMetadataPatch(conversation: ConversationRecord, event: XianyuImMessageEvent): boolean {
+  return Boolean(event.itemRef && event.itemRef !== conversation.itemRef)
+    || (!conversation.itemTitle && Boolean(event.itemTitle))
+    || (!conversation.itemImageUrl && Boolean(event.itemImageUrl));
+}
+
 function needsTradeRolePersist(conversation: ConversationRecord, resolved: TradeRoleResolution): boolean {
   return conversation.tradeRole !== resolved.tradeRole
     || conversation.tradeRoleSource !== resolved.tradeRoleSource
@@ -1510,7 +1621,7 @@ function normalizeConversation(value: unknown, myId: string | readonly string[])
   return { externalConversationRef, buyerRef, buyerDisplayName, buyerAvatarUrl, itemRef, itemTitle, itemImageUrl, ...(itemSellerRef ? { itemSellerRef } : {}), unreadCount: numberValue(conv.redPoint), lastMessagePreview: preview, lastMessageAt: timestamp };
 }
 
-function normalizeHistoryMessage(value: unknown, myId: string | readonly string[]): { externalMessageRef: string; externalMessageRefAliases?: string[]; senderRef?: string; itemRef?: string; direction: 'inbound' | 'outbound'; bodyType: 'text' | 'image' | 'system'; bodyText?: string; bodyRef?: string; platformSystemMessage?: boolean; riskFlags?: string[]; createdAt: string } | undefined {
+function normalizeHistoryMessage(value: unknown, myId: string | readonly string[]): { externalMessageRef: string; externalMessageRefAliases?: string[]; senderRef?: string; itemRef?: string; itemSellerRef?: string; direction: 'inbound' | 'outbound'; bodyType: 'text' | 'image' | 'system'; bodyText?: string; bodyRef?: string; platformSystemMessage?: boolean; riskFlags?: string[]; createdAt: string } | undefined {
   const model = record(value);
   const message = record(model.message ?? model);
   const extension = mergeRecords(record(model.extension), record(message.extension), parseJsonObject(record(model.extension).extJson), parseJsonObject(record(message.extension).extJson));
@@ -1531,12 +1642,15 @@ function normalizeHistoryMessage(value: unknown, myId: string | readonly string[
   const fallback = string(custom.summary ?? extension.reminderContent ?? extension.detailNotice);
   const bodyText = content.text ?? fallback;
   const bodyRef = content.images[0];
-  const itemRef = firstString([extension, message], ['itemId', 'itemID', 'itemRef']);
+  const reminderUrl = string(extension.reminderUrl);
+  const itemSources = [extension, message, record(extension.item), record(extension.itemInfo), record(message.item), record(message.itemInfo)];
+  const itemRef = firstString(itemSources, ['itemId', 'itemID', 'itemRef']) ?? parseQueryParam(reminderUrl, 'itemId');
+  const itemSellerRef = normalizeTradeIdentity(firstString(itemSources, ['itemOwnerId', 'itemSellerId', 'sellerUserId', 'sellerId', 'auctionOwnerId']) ?? parseQueryParam(reminderUrl, 'sellerId') ?? parseQueryParam(reminderUrl, 'itemOwnerId'));
   const platformSystemMessage = hasXianyuStructuredSystemMarker(model, message, extension, custom);
   const bodyType = isXianyuSystemUser(senderRef) ? 'system' : bodyRef ? 'image' : bodyText ? 'text' : 'system';
   const receivedAt = new Date().toISOString();
   const createdAt = normalizeTimestamp(message.createAt);
-  return { externalMessageRef, externalMessageRefAliases: externalMessageRefCandidates.filter((value) => value !== externalMessageRef), senderRef: senderRef || undefined, itemRef, direction, bodyType, bodyText, bodyRef, ...(platformSystemMessage ? { platformSystemMessage: true } : {}), riskFlags: createdAt ? undefined : ['source_timestamp_invalid'], createdAt: createdAt ?? receivedAt };
+  return { externalMessageRef, externalMessageRefAliases: externalMessageRefCandidates.filter((value) => value !== externalMessageRef), senderRef: senderRef || undefined, itemRef, ...(itemSellerRef ? { itemSellerRef } : {}), direction, bodyType, bodyText, bodyRef, ...(platformSystemMessage ? { platformSystemMessage: true } : {}), riskFlags: createdAt ? undefined : ['source_timestamp_invalid'], createdAt: createdAt ?? receivedAt };
 }
 
 export function matchRecentOutboundMessage(models: unknown, selfUserIds: readonly string[], expected: { bodyType: 'text' | 'image'; content: string; startedAt: string }): string | undefined {

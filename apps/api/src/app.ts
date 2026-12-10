@@ -39,6 +39,7 @@ import { ApiKeyCredentialService } from './credential-store.js';
 import { DashboardService, type DashboardRange } from './dashboard.js';
 import { AutoReplyService, type AutoReplyAcknowledgementEvaluator } from './auto-reply.js';
 import { ReliableExternalAutoReplySender } from './auto-reply-outbox.js';
+import { evaluateInboundMessageRecency, HISTORICAL_MESSAGE_IGNORED } from './auto-reply-freshness.js';
 import { ConversationTradeRoleResolver, resolveAndPersistConversationTradeRole } from './conversation-trade-role.js';
 import { AutoReplyAgentSettingsService, resolveAutoReplyAgentDefaults, secondsToMilliseconds } from './auto-reply-agent-settings.js';
 import { ToolCallingAutoReplyAgent } from './auto-reply-agent.js';
@@ -380,9 +381,20 @@ export function createApp(config: AppConfig = loadConfig(), options: CreateAppOp
         const settings = await autoReplyAgentSettings.get(adminId, accountId);
         if (!settings.enabled) throw new Error('AUTO_REPLY_DISABLED');
       },
+      assertMessageRecent: async (input) => {
+        if (!input.inboundMessageId) return;
+        const history = await store.listMessages(input.adminId, input.conversation.id, { limit: 200 });
+        const inbound = history.items.find((message) => message.id === input.inboundMessageId);
+        if (!inbound) return;
+        const settings = await autoReplyAgentSettings.get(input.adminId, input.accountId);
+        const maxOutboxAgeMs = (config.autoReplyMaxMessageAgeSeconds + settings.sendDelaySeconds + settings.totalTimeoutSeconds) * 1_000;
+        const recency = evaluateInboundMessageRecency({ timestamp: inbound.createdAt, riskFlags: inbound.riskFlags, maxAgeMs: maxOutboxAgeMs });
+        if (!recency.recent) throw new Error(HISTORICAL_MESSAGE_IGNORED);
+      },
       resolveConversationTradeRole: (adminId, conversation) => resolveAndPersistConversationTradeRole(store, tradeRoleResolver, adminId, conversation),
     }),
     tradeRoleResolver,
+    maxMessageAgeMs: config.autoReplyMaxMessageAgeSeconds * 1_000,
     repairRuntime: autoReplyRepair,
     requireRepairRuntime: true,
   });
@@ -516,7 +528,7 @@ export function createApp(config: AppConfig = loadConfig(), options: CreateAppOp
     if (!isTrustedPaidEvent(event)) return;
     await store.enqueuePaymentEvent({ adminId, accountId, eventRef: event.externalMessageRef, orderNo: extractTrustedOrderNo(event.raw), buyerRef: event.senderRef, itemRef: event.itemRef, conversationRef: event.externalConversationRef, receivedAt: trustedPaymentOccurredAt(event), observedAt: new Date().toISOString() });
     void paymentEventWorker.pollOnce().catch((error) => console.error(JSON.stringify({ component: 'payment-event-worker', event: 'wake_failed', accountId, error: error instanceof Error ? error.message : String(error) })));
-  }, async (adminId, accountId, source) => { await verificationRecoveryBridge?.publish({ adminId, accountId, source }); }, imOwnerClient, options.imClientFactory, tradeRoleResolver);
+  }, async (adminId, accountId, source) => { await verificationRecoveryBridge?.publish({ adminId, accountId, source }); }, imOwnerClient, options.imClientFactory, tradeRoleResolver, config.autoReplyMaxMessageAgeSeconds * 1_000);
   const imOwnerServer = imOwnerClient ? undefined : new XianyuImOwnerServer(imOwnerSecret, xianyuIm, store);
   const passwordOwner = options.verificationRecoveryOwner !== false && !imOwnerClient;
   const passwordLogin = new PasswordLoginService(store, auth, accounts, credentials,

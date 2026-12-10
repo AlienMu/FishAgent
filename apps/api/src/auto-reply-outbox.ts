@@ -4,6 +4,7 @@ import type { MessageService } from './messages.js';
 import type { AutoReplySendInput, AutoReplySender } from './auto-reply.js';
 import { digestJson } from './security.js';
 import { assertXianyuSystemUserPoolReady, isXianyuSystemUser, XIANYU_SYSTEM_USER_IGNORED } from './xianyu-system-users.js';
+import { HISTORICAL_MESSAGE_IGNORED } from './auto-reply-freshness.js';
 import {
   CONVERSATION_BUYER_ROLE_IGNORED,
   CONVERSATION_ROLE_UNVERIFIED,
@@ -14,6 +15,7 @@ import {
 const NON_RETRYABLE_POLICY_CODES = new Set<string>([
   XIANYU_SYSTEM_USER_IGNORED,
   CONVERSATION_BUYER_ROLE_IGNORED,
+  HISTORICAL_MESSAGE_IGNORED,
   'AUTO_REPLY_DISABLED',
 ]);
 
@@ -33,6 +35,7 @@ export interface AutoReplyOutboxSenderOptions {
   leaseMs?: number;
   retryDelayMs?: number;
   assertAutoReplyEnabled?: (adminId: string, accountId: string) => Promise<void>;
+  assertMessageRecent?: (input: AutoReplyOutboxSendInput) => Promise<void>;
   resolveConversationTradeRole?: (adminId: string, conversation: ConversationRecord) => Promise<ConversationRecord>;
 }
 
@@ -52,6 +55,7 @@ export class ReliableExternalAutoReplySender implements AutoReplySender {
   private readonly leaseMs: number;
   private readonly retryDelayMs: number;
   private readonly assertAutoReplyEnabled?: (adminId: string, accountId: string) => Promise<void>;
+  private readonly assertMessageRecent?: (input: AutoReplyOutboxSendInput) => Promise<void>;
   private readonly resolveConversationTradeRole?: (adminId: string, conversation: ConversationRecord) => Promise<ConversationRecord>;
 
   constructor(
@@ -64,6 +68,7 @@ export class ReliableExternalAutoReplySender implements AutoReplySender {
     this.leaseMs = Math.max(5_000, Math.min(options.leaseMs ?? 30_000, 300_000));
     this.retryDelayMs = Math.max(100, Math.min(options.retryDelayMs ?? 1_000, 60_000));
     this.assertAutoReplyEnabled = options.assertAutoReplyEnabled;
+    this.assertMessageRecent = options.assertMessageRecent;
     this.resolveConversationTradeRole = options.resolveConversationTradeRole;
   }
 
@@ -168,6 +173,7 @@ export class ReliableExternalAutoReplySender implements AutoReplySender {
     }
     const roleGate = evaluateSellerAutoReplyRoleGate(current);
     if (!roleGate.allowed) throw new Error(roleGate.code ?? CONVERSATION_ROLE_UNVERIFIED);
+    if (this.assertMessageRecent) await this.assertMessageRecent(input);
     if (this.assertAutoReplyEnabled) await this.assertAutoReplyEnabled(input.adminId, input.accountId);
   }
 

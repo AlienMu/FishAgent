@@ -2,6 +2,7 @@ import type { AutoReplyDecision, AutoReplyOrderContext, AutoReplyProductContext,
 import type { MessageService } from './messages.js';
 import { digestJson } from './security.js';
 import { assertXianyuSystemUserPoolReady, isXianyuSystemUser, XIANYU_SYSTEM_USER_IGNORED } from './xianyu-system-users.js';
+import { DEFAULT_AUTO_REPLY_MAX_MESSAGE_AGE_MS, evaluateInboundMessageRecency, HISTORICAL_MESSAGE_IGNORED } from './auto-reply-freshness.js';
 import { CONVERSATION_BUYER_ROLE_IGNORED, CONVERSATION_ROLE_UNVERIFIED, ConversationTradeRoleResolver, evaluateSellerAutoReplyRoleGate, isStoredTradeRoleFresh, resolveAndPersistConversationTradeRole } from './conversation-trade-role.js';
 import type { AutoReplyRepairCandidateResult, AutoReplyRepairRuntime } from './auto-reply-repair-runtime.js';
 import type { AutoReplyGodViewSink } from './auto-reply-god-view.js';
@@ -171,6 +172,8 @@ export interface AutoReplyServiceOptions {
   godView?: AutoReplyGodViewSink;
   configProvider?: (adminId: string, accountId: string) => Promise<AutoReplyServiceRuntimeOptions>;
   tradeRoleResolver?: ConversationTradeRoleResolver;
+  maxMessageAgeMs?: number;
+  now?: () => number;
 }
 
 export interface AutoReplyServiceRuntimeOptions {
@@ -225,6 +228,8 @@ export class AutoReplyService {
   private readonly godView?: AutoReplyGodViewSink;
   private readonly configProvider?: (adminId: string, accountId: string) => Promise<AutoReplyServiceRuntimeOptions>;
   private readonly tradeRoleResolver: ConversationTradeRoleResolver;
+  private readonly maxMessageAgeMs: number;
+  private readonly now: () => number;
   private readonly pendingInitialWindows = new Map<string, PendingInitialWindow>();
   private readonly activeGenerationTasks = new Map<string, ActiveGenerationTask>();
 
@@ -254,6 +259,8 @@ export class AutoReplyService {
     this.godView = options.godView;
     this.configProvider = options.configProvider;
     this.tradeRoleResolver = options.tradeRoleResolver ?? new ConversationTradeRoleResolver(store);
+    this.maxMessageAgeMs = options.maxMessageAgeMs ?? DEFAULT_AUTO_REPLY_MAX_MESSAGE_AGE_MS;
+    this.now = options.now ?? (() => Date.now());
   }
 
   async processInbound(input: { adminId: string; conversationId: string; inboundMessageId: string; senderName?: string; requestId?: string; traceId?: string; sourceEventId?: string; sourceSequence?: number }): Promise<AutoReplyProcessResult> {
@@ -387,6 +394,22 @@ export class AutoReplyService {
           error: { code: failureCode },
         } });
         await this.recordAudit(input.adminId, conversation.accountId, run.id, requestId, traceId, { decision: 'skipped', reason: failureCode, tradeRole: conversation.tradeRole, tradeRoleSource: conversation.tradeRoleSource });
+        return { run: updated ?? run, inboundMessage };
+      }
+      const recency = evaluateInboundMessageRecency({
+        timestamp: inboundMessage.createdAt,
+        riskFlags: inboundMessage.riskFlags,
+        maxAgeMs: this.maxMessageAgeMs,
+        nowMs: this.now(),
+      });
+      if (!recency.recent) {
+        const failureCode = HISTORICAL_MESSAGE_IGNORED;
+        const updated = await updateRun({ status: 'skipped', decision: 'skipped', failureCode, riskFlags: ['historical_inbound_message'], eventPayload: {
+          input: { kind: 'recency_gate', messageId: inboundMessage.id, messageCreatedAt: inboundMessage.createdAt, maxAgeMs: recency.maxAgeMs, ageMs: recency.ageMs, timestampInvalid: recency.timestampInvalid ?? false },
+          output: { decision: 'skipped', reason: failureCode },
+          error: { code: failureCode },
+        } });
+        await this.recordAudit(input.adminId, conversation.accountId, run.id, requestId, traceId, { decision: 'skipped', reason: failureCode, messageCreatedAt: inboundMessage.createdAt, ageMs: recency.ageMs, maxAgeMs: recency.maxAgeMs });
         return { run: updated ?? run, inboundMessage };
       }
       const runtime = await this.resolveRuntimeOptions(input.adminId, conversation.accountId);
@@ -802,15 +825,15 @@ export class AutoReplyService {
         if (currentConversation && !isStoredTradeRoleFresh(currentConversation, currentConversation.itemRef)) {
           currentConversation = await this.ensureConversationTradeRole(input.adminId, currentConversation);
         }
-        const sendRoleGate = evaluateSellerAutoReplyRoleGate(currentConversation ?? conversation);
-        if (!sendRoleGate.allowed) {
+        const sendRoleGate = evaluateSellerAutoReplyRoleGate(currentConversation);
+        if (!sendRoleGate.allowed || !currentConversation) {
           const failureCode = sendRoleGate.code ?? CONVERSATION_ROLE_UNVERIFIED;
           const riskFlag = sendRoleGate.riskFlag ?? 'conversation_role_unverified';
           if (failureCode === CONVERSATION_BUYER_ROLE_IGNORED) {
             await this.sender.suppressRun?.({ adminId: input.adminId, runId: run.id, reason: failureCode });
           }
           const updated = await updateRun({ status: 'skipped', decision: 'skipped', failureCode, riskFlags: [...classification.riskFlags, riskFlag], outboundMessageId: lastOutboundMessageId, eventPayload: {
-            input: { kind: 'pre_send_trade_role_gate', segmentIndex: index, segmentCount: segments.length, tradeRole: (currentConversation ?? conversation).tradeRole },
+            input: { kind: 'pre_send_trade_role_gate', segmentIndex: index, segmentCount: segments.length, tradeRole: currentConversation?.tradeRole ?? 'unknown' },
             output: { decision: 'skipped', reason: failureCode },
             error: { code: failureCode },
           } });
@@ -829,7 +852,7 @@ export class AutoReplyService {
           }
         }
         const sendRequestId = segments.length > 1 ? `${requestId}:segment:${index + 1}` : requestId;
-        const sent = await withAbort(this.sender.send({ adminId: input.adminId, accountId: conversation.accountId, requestId: sendRequestId, conversation, recipientRef: conversation.buyerRef, text: segment, mode: runtime.sendMode, traceId, runId: run.id, inboundMessageId: inboundMessage.id, productRef: context.product?.id, riskFlags: classification.riskFlags, segmentIndex: index, segmentCount: segments.length }), deadline.signal, 'send_wait');
+        const sent = await withAbort(this.sender.send({ adminId: input.adminId, accountId: currentConversation.accountId, requestId: sendRequestId, conversation: currentConversation, recipientRef: currentConversation.buyerRef, text: segment, mode: runtime.sendMode, traceId, runId: run.id, inboundMessageId: inboundMessage.id, productRef: context.product?.id, riskFlags: classification.riskFlags, segmentIndex: index, segmentCount: segments.length }), deadline.signal, 'send_wait');
         await this.godView?.emit({
           phase: 'send',
           event: 'send.result',
