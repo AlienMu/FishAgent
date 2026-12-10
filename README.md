@@ -6,32 +6,93 @@
 
 ## 核心能力
 
-- **AI 协作发布商品**。在发布表单中填写标题、价格、类目和图片，用 AI 优化商品文案。Workspace 也可按自然语言请求准备单件商品的发布预览，卖家确认后由系统提交到闲鱼。
-- **闲鱼 AI 客服与人工接管**。Agent 按需查询买家对话、商品知识库和订单事实，再生成自动回复。运营者可在在线聊天中接管，并在 Agent 动态查看运行记录。支持配置主备模型。
-- **Workspace 运营工作台**。用自然语言查询商品与订单，准备卡密导入或调整自动化规则。写操作由权限和确认策略控制。
-- **商品与订单管理**。同步闲鱼商品和订单，维护商品资料与知识库，集中查看订单状态和交付结果。
-- **付款后自动发货**。按商品配置交付文本、卡密、图片或 API 返回的内容，支持库存预留和交付去重。
-- **多账号与团队协作**。支持扫码、账号密码和 Cookie 登录。管理员可通过邀请码开放使用，业务数据按用户和授权账号隔离。
+### AI 客服与商品知识库
+
+- **结合业务事实回复买家**。Agent 按问题查询买家历史对话、关联商品、店铺商品和订单。运营者可在在线聊天中人工接管，在 Agent 动态追踪意图识别、上下文读取、回复生成、发送结果和异常。 [自动回复设计](docs/agent/auto-reply/design.md)
+- **从历史会话补充商品知识库**。按商品将相关会话中的信息追加到知识库，也可在 Workspace 生成或优化商品知识库，让客服回答参考商品实际资料。 [Workspace 商品能力](docs/agent/workspace/WS-VS-05-platform-takeover.md)
+- **模型主备切换**。可配置两个模型供应商，支持按故障条件自动切换、熔断及恢复探测，也可手动指定供应商。 [主备切换设计](docs/model-provider-failover-v2.md)
+
+### AI 协作发布与日常运营
+
+- **AI 协作发布商品**。填写商品资料和图片后，可用 AI 优化商品文案。也可在 Workspace 用自然语言准备单件商品的发布预览，确认后由系统提交到闲鱼。 [商品发布确认流程](docs/agent/workspace/WS-VS-02-product-publish-confirmation.md)
+- **用 Workspace 管理业务**。查询账号健康、经营指标、商品和订单，准备商品同步、资料编辑、卡券配置和自动化规则调整。写操作受权限及确认策略控制。 [Workspace 能力与权限](docs/agent/workspace/WS-VS-05-platform-takeover.md)
+- **集中管理账号与团队权限**。支持扫码、账号密码和 Cookie 登录，可在账号管理查看授权和连接状态。管理员可通过邀请码开放使用，业务数据按用户和授权账号隔离。 [邀请码与用户隔离](docs/invite-registration/PLAN.md)
+
+### 订单与自动发货
+
+- **按商品配置交付规则**。付款后可交付文本、卡密、图片或 API 返回的内容。卡券支持批次管理、启停及商品绑定，交付流程支持库存预留和去重。 [商品自动化约定](docs/automation/product-automation-contract.md)
+- **查询订单与交付结果**。同步闲鱼订单，查看交易状态、详情和交付记录。可在 Workspace 预览单笔订单的交付配置。 [订单能力](docs/agent/workspace/WS-VS-05-platform-takeover.md)
 
 ## 界面预览
 
-以下截图来自本地开发环境的测试账号与示例商品。
+以下是本地开发环境中测试账号的全部侧栏页面。点击页面名称展开截图。
 
-### AI 协作发布商品
+<details>
+<summary>仪表盘</summary>
 
-在发布抽屉中编辑商品信息并优化文案，提交前核对发布内容。
+![仪表盘](docs/readme/dashboard.png)
 
-![商品发布表单与 AI 优化文案入口](docs/readme/product-publish.png)
+</details>
+
+<details>
+<summary>Workspace</summary>
+
+![Workspace](docs/readme/workspace.png)
+
+</details>
+
+<details>
+<summary>账号管理</summary>
+
+![账号管理](docs/readme/accounts.png)
+
+</details>
+
+<details>
+<summary>在线聊天</summary>
+
+![在线聊天](docs/readme/messages.png)
+
+</details>
+
+<details>
+<summary>商品管理</summary>
+
+![商品管理](docs/readme/products.png)
+
+![AI 协作发布商品](docs/readme/product-publish.png)
 
 ![商品发布确认](docs/readme/product-confirmation.png)
 
-### Workspace 运营工作台
+</details>
 
-![Workspace 对话入口](docs/readme/workspace.png)
+<details>
+<summary>卡券管理</summary>
 
-### 自动回复 Agent
+![卡券管理](docs/readme/coupons.png)
 
-![自动回复 Agent 的处理链路、运行记录与异常入口](docs/readme/agent-dynamics.png)
+</details>
+
+<details>
+<summary>订单管理</summary>
+
+![订单管理](docs/readme/orders.png)
+
+</details>
+
+<details>
+<summary>Agent 动态</summary>
+
+![Agent 动态](docs/readme/agent-dynamics.png)
+
+</details>
+
+<details>
+<summary>设置</summary>
+
+![设置](docs/readme/settings.png)
+
+</details>
 
 ## 快速开始
 
@@ -64,30 +125,24 @@ npm run dev
 
 ## 常用命令
 
-在仓库根目录运行。Compose 和数据库命令需要先启动 Docker。
+在仓库根目录运行。
 
-| 命令 | 用途 |
-| --- | --- |
-| `npm run dev` / `npm run dev:stop` | 启动或停止本地 Web、API 和 Worker。启动时会准备依赖服务并运行数据库迁移。 |
-| `npm run deps:ci` | 停止本地开发进程并按锁文件重装依赖。 |
-| `npm run infra:up` / `npm run infra:down` | 单独启动或停止 PostgreSQL、Redis 和 MinIO。 |
-| `npm run db:migrate` | 对开发数据库执行迁移，需要 PostgreSQL 已启动。 |
-| `npm run compose:config` | 校验开发 Compose 配置。 |
-| `npm run compose:up:d` / `npm run compose:ps` / `npm run compose:logs` | 在 Docker 后台构建并启动服务、查看容器状态、跟踪 API 和 Worker 日志。 |
-| `npm run typecheck` / `npm test` / `npm run build` | 分别执行类型检查、前后端测试和构建。 |
-| `npm run verify` | 顺序执行类型检查、测试、构建、Chrome 端到端测试、Compose 配置和 Git 差异检查。需要 Chrome 和 Docker。 |
-| `npm run test:e2e:chrome:products` / `npm run test:e2e:chrome:workspace` | 使用 Chrome 验证商品管理或 Workspace 的端到端流程。 |
-| `npm run test:visual:product-publish` | 运行商品发布页面的 Chrome 视觉回归。先执行 `npm run build:api`。 |
+### 特色命令
 
-## 开发
+- `npm run knowledge-base:init` 从历史买家会话为已有商品补充知识库，并输出处理、更新、跳过和失败统计。它会写入当前 API 配置指向的数据库，默认遍历所有管理员。可用 `npm run knowledge-base:init -- --admin-id=<ID>` 限定范围。
+- `npm run monitor:auto-reply` 启动本地自动回复实时面板，并在浏览器中打开。开发服务运行时可查看入站消息、模型与工具调用、发送结果及错误，定位回复卡在哪一步。
 
-`apps/web/` 是 React + Vite 前端，`apps/api/` 包含 TypeScript API、Worker 和数据库迁移。项目协作流程见 [AGENTS.md](AGENTS.md)。
+### 开发命令
 
 ```powershell
+npm run dev       # 启动本地开发环境
+npm run dev:stop  # 停止本地开发进程
 npm run typecheck
 npm test
 npm run build
 ```
+
+`apps/web/` 是 React + Vite 前端，`apps/api/` 包含 TypeScript API、Worker 和数据库迁移。项目协作流程见 [AGENTS.md](AGENTS.md)。
 
 ## 许可证
 
