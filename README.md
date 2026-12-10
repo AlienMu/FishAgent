@@ -337,20 +337,21 @@ FishAgent/
 
 ## 贡献者
 
-感谢每一位为 FishAgent 贡献代码、文档、问题反馈与改进建议的开发者。
+感谢每一位为 FishAgent 贡献代码、文档、问题反馈与改进建议的开发者。下方贡献者列表基于 GitHub 统计**自动更新**：
+
+<a href="https://github.com/chemmhi/FishAgent/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=chemmhi/FishAgent" alt="FishAgent 贡献者列表" />
+</a>
+
+### 社区贡献补充
+
+<sub>以下贡献者已合入 PR，因提交邮箱尚未绑定 GitHub 账号而暂未出现在自动统计中，此处手动补录：</sub>
 
 <table>
   <tr>
     <td align="center" width="180">
-      <a href="https://github.com/chemmhi">
-        <img src="https://avatars.githubusercontent.com/u/77039520?v=4&s=128" width="64" height="64" alt="chemmhi" /><br />
-        <strong>陈陈 (@chemmhi)</strong>
-      </a><br />
-      <sub>项目作者 · 维护者</sub>
-    </td>
-    <td align="center" width="180">
       <a href="https://github.com/humandhdx">
-        <img src="https://avatars.githubusercontent.com/u/93463449?v=4&s=128" width="64" height="64" alt="humandhdx" /><br />
+        <img src="https://avatars.githubusercontent.com/u/93463449?v=4&s=128" width="56" height="56" alt="humandhdx" /><br />
         <strong>@humandhdx</strong>
       </a><br />
       <sub><a href="https://github.com/chemmhi/FishAgent/pull/10">买卖角色识别与门禁 (#10)</a></sub>
@@ -359,7 +360,7 @@ FishAgent/
 </table>
 
 > [!NOTE]
-> **欢迎参与贡献**：欢迎通过 [Pull Request](https://github.com/chemmhi/FishAgent/pulls) 或 [Issue](https://github.com/chemmhi/FishAgent/issues) 提交功能改进、缺陷修复与文档完善。提交前请确认本地 Git `user.email` 已绑定至你的 GitHub 账号，并遵循 [项目协作与工程规则](AGENTS.md)。
+> **欢迎参与贡献**：欢迎通过 [Pull Request](https://github.com/chemmhi/FishAgent/pulls) 或 [Issue](https://github.com/chemmhi/FishAgent/issues) 提交功能改进、缺陷修复与文档完善。提交前请确认本地 Git `user.email` 已绑定至你的 GitHub 账号（合入 `main` 后将自动展示在上方贡献者列表中），并遵循 [项目协作与工程规则](AGENTS.md)。
 
 ---
 
