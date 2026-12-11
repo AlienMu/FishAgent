@@ -23,6 +23,7 @@
 
 | agent_id | slice_id | branch | worktree | owner | created_at | status | merge_commit | cleaned_at | notes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `codex-root` | `npm-audit-20261211` | `codex/fix-npm-audit-20261211` | `/Users/alienmu/.codex/worktrees/fishagent-deps-20261211/FishAgent` | Codex /root | `2026-12-11 17:24 +08:00` | `READY_FOR_REVIEW` | `-` | `-` | 主工作区与 SellerAgent 原型的 npm 审计均为 0 项。Chrome 158 的消息页对齐断言在基线和本分支均失败。 |
 | `root` | `session-status-correction-20261025` | `codex/session-status-correction-20261025` | `F:\ChenHai\Project\XianYuAgent-session-status-correction-20261025` | Codex `/root` | `2026-10-25 16:13:06 +08:00` | `MERGED` | `136b2d57871a9d4c79d6116727cc9adff35231fb` | `-` | 仅校正验收时区、历史与实时状态的区别及永久入口；不改算法、不导入凭证。发布基于远程 main，排除本地未发布功能。 |
 | root-review-gate | review-automation-gate-fix-20261025 | codex/review-automation-gate-fix | E:/OpenAI/Codex/home/worktrees/review-automation-gate-fix/XianYuAgent | Codex /root | 2026-10-25 +08:00 | MERGED | bb265fa | - | 最终独立组合审核PASS；完整API、101项自动化、PG5项、账号删除18项及合并后101+5复验通过；仅合本地main，未推送；临时测试容器已清理。 |
 | root-invite | invite-registration-20261025 | codex/invite-registration-20261025 | E:/OpenAI/Codex/home/worktrees/invite-registration-20261025/XianYuAgent | Codex /root | 2026-10-25 +08:00 | MERGED | 98eb408 | - | 独立审核最终PASS；Memory/PostgreSQL 邀请生命周期 2/2、PG 依赖资源/共享账号/审计清理回归、API/Web typecheck、Chrome 登录/注册/设置视觉验收证据通过；已合入主线。 |
